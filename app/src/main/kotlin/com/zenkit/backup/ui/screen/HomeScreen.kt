@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -248,10 +249,11 @@ private fun HeroBanner() {
         ),
         label = "heroPulseValue",
     )
+    // 最小高度 152dp、随文字行数自适应，避免小屏或字体放大时底部标签被裁切。
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(152.dp)
+            .heightIn(min = 152.dp)
             .clip(BackupCardShape)
             .background(Brush.linearGradient(listOf(palette.heroStart, palette.heroEnd))),
     ) {
