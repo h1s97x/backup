@@ -1,7 +1,8 @@
 # TODO
 
 ## 图标
-- [ ] ZenKit 图标包补充 `backup` 资产后，替换自绘占位应用图标（`res/drawable/ic_launcher_background.xml`、`ic_launcher_foreground.xml`）与 Canvas 自绘图标（`ui/components/BackupIcons.kt`）。
+- [x] 启动图标已接入 ZenKit v2 图标包 `backup` 正式图标（胡桃棕 #96663C，圆润云朵剪影 + 向上箭头镂空）：432×432 自适应前景 / 背景 PNG（`mipmap-xxxhdpi`）+ 五档密度传统 `ic_launcher.png` / `ic_launcher_round.png` 兜底 + `mipmap-anydpi-v26` 自适应配置，移除原有占位矢量 drawable。应用内界面图标继续使用 Canvas 自绘（`ui/components/BackupIcons.kt`），与启动图标无关。
+- [ ] 若 ZenKit 图标包后续提供 monochrome 单色层，再接入 API 33+ 主题图标。
 
 ## 导入与恢复
 - [ ] 支持恢复短信、通话记录、日历事件（当前仅导出并由校验保护，导入时只恢复联系人）。

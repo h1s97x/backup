@@ -73,6 +73,10 @@ app/src/main/kotlin/com/zenkit/backup/
 │   ├── components/BackupIcons.kt   自绘 Canvas 图标；BackupComponents.kt 卡片/按钮/开关/分段控件等
 │   └── screen/             HomeScreen、ImportScreen、HistoryScreen、SettingsScreen、PermissionsScreen
 app/src/test/kotlin/com/zenkit/backup/   JVM 单元测试（domain / data / ui）
+app/src/main/res/
+├── mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/  # 五档密度传统 ic_launcher.png / ic_launcher_round.png 兜底
+├── mipmap-xxxhdpi/              # 432×432 自适应前景 / 背景 PNG（ic_launcher_foreground.png / ic_launcher_background.png）
+└── mipmap-anydpi-v26/           # Adaptive Icon 配置（ic_launcher.xml / ic_launcher_round.xml）
 ```
 
 ## 构建与测试
@@ -136,7 +140,13 @@ GRADLE_USER_HOME=F:/gradle ./gradlew :app:testDebugUnitTest :app:assembleDebug \
 
 ## 图标
 
-ZenKit 图标包暂无 `backup` 资产，应用图标为**自绘占位图标**：`res/drawable/ic_launcher_background.xml`（ZenKit 橙色底）与 `res/drawable/ic_launcher_foreground.xml`（白色盾牌 + 备份箭头），通过 `mipmap-anydpi-v26/ic_launcher*.xml` 自适应图标引用。设置页「应用图标」一行亦注明此情况。
+启动图标已接入 ZenKit v2 图标包 `backup` 正式资产（胡桃棕 `#96663C` 渐变底，圆润云朵剪影 + 向上箭头镂空）：
+
+- `mipmap-xxxhdpi/ic_launcher_foreground.png` 与 `ic_launcher_background.png`：432×432 自适应前景 / 背景层，逐字节取自 `zenkit-app-icons-v2/png/backup-foreground.png` 与 `backup-background.png`。
+- `mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher.png` 与 `ic_launcher_round.png`：五档密度（48 / 72 / 96 / 144 / 192 px）传统图标兜底，由 1024 px 主图 `backup.png` 经 LANCZOS 缩放。
+- `mipmap-anydpi-v26/ic_launcher.xml` 与 `ic_launcher_round.xml`：自适应图标引用 `@mipmap/ic_launcher_background` 与 `@mipmap/ic_launcher_foreground`。
+- Manifest 使用 `@mipmap/ic_launcher` 与 `@mipmap/ic_launcher_round`；设置页「应用图标」一行注明来源。
+- 图标包未提供 monochrome 单色层，未接入 API 33+ 主题图标；应用内界面图标（底部导航、功能图标等）仍为 `ui/components/BackupIcons.kt` 的 Canvas 自绘，与启动图标无关。
 
 ## 开源借鉴说明
 
@@ -159,7 +169,6 @@ ZenKit 图标包暂无 `backup` 资产，应用图标为**自绘占位图标**�
 - 单个备份文件上限 64 MB（单条目 16 MB）；超大备份会给出中文失败提示。
 - Android 8.0–9 无法通过 MediaStore 直接写入公共 Documents，备份保存到应用专属外部文档目录（`Android/data/com.zenkit.backup/files/Documents/ZenKitBackup/`），卸载应用会一并删除。
 - 文件选择器使用 `*/*`，依赖导入时对归档格式、清单与校验和的严格校验来拒绝非 `.zenkitbak` 文件。
-- 应用图标为自绘占位图标，待 ZenKit 图标包补充 `backup` 资产后替换。
 - 仅包含中文本地化字符串，未提供其他语言与横屏专用布局（竖屏自适应）。
 
 ## 许可

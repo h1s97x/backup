@@ -245,7 +245,7 @@ fun SettingsScreen(
             InfoRow(label = "开源许可", value = "Apache License 2.0")
             InfoRow(
                 label = "应用图标",
-                value = "自绘占位图标（ZenKit 图标包暂无 backup 资产）",
+                value = "ZenKit v2 正式图标（backup）",
             )
         }
 
