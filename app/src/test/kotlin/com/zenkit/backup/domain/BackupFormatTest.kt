@@ -1,0 +1,252 @@
+package com.zenkit.backup.domain
+
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class BackupFormatTest {
+
+    private val createdAt = 1_767_000_000_000L
+
+    private fun samplePayload() = BackupPayload(
+        contacts = listOf(
+            ContactRecord(
+                displayName = "测试联系人甲",
+                givenName = "甲",
+                familyName = "测试",
+                phones = listOf(LabeledValue("13800000001", "CELL")),
+                note = "包含,逗号;分号\n换行",
+            ),
+            ContactRecord(
+                displayName = "测试联系人乙",
+                phones = listOf(LabeledValue("13800000002", "HOME"), LabeledValue("13800000003", "WORK")),
+                emails = listOf(LabeledValue("yi@example.com", "INTERNET")),
+            ),
+        ),
+        sms = listOf(
+            SmsRecord(address = "10086", date = createdAt - 60_000, type = 1, body = "测试短信：验证码 123456", read = true),
+            SmsRecord(address = "13800000001", date = createdAt - 30_000, type = 2, body = "发出的短信 \"带引号\"", read = true),
+        ),
+        callLogs = listOf(
+            CallLogRecord(number = "10086", date = createdAt - 120_000, durationSeconds = 65, type = 1, name = "客服"),
+        ),
+        calendarEvents = listOf(
+            CalendarEventRecord(
+                id = 9,
+                title = "体检",
+                startMillis = createdAt + 3_600_000,
+                endMillis = createdAt + 7_200_000,
+                timeZone = "Asia/Shanghai",
+                location = "市医院",
+                calendarName = "本地日历",
+            ),
+        ),
+    )
+
+    private fun build(payload: BackupPayload = samplePayload(), selection: BackupSelection = BackupSelection()) =
+        BackupFormat.buildArchive(
+            BackupArchiveBuildRequest(
+                payload = payload,
+                selection = selection,
+                appVersion = "0.1.0",
+                createdAt = createdAt,
+                device = DeviceInfo("Google", "sdk_gphone64_x86_64", 36),
+            ),
+        )
+
+    private fun readZip(bytes: ByteArray): LinkedHashMap<String, ByteArray> {
+        val map = LinkedHashMap<String, ByteArray>()
+        ZipInputStream(bytes.inputStream()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                if (!entry.isDirectory) map[entry.name] = zip.readBytes()
+            }
+        }
+        return map
+    }
+
+    private fun writeZip(entries: Map<String, ByteArray>): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            for ((name, data) in entries) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(data)
+                zip.closeEntry()
+            }
+        }
+        return out.toByteArray()
+    }
+
+    @Test
+    fun buildArchiveInspectSuccessRoundTripsAllData() {
+        val built = build()
+        assertEquals(BackupFormat.FORMAT, built.manifest.format)
+        assertEquals(BackupFormat.FORMAT_VERSION, built.manifest.formatVersion)
+        assertEquals(createdAt, built.manifest.createdAt)
+        assertEquals(BackupCounts(2, 2, 1, 1), built.manifest.counts)
+        assertEquals(4, built.manifest.files.size)
+        assertEquals(64, built.manifest.payloadSha256.length)
+
+        val entries = readZip(built.bytes)
+        assertEquals(
+            listOf("manifest.json", "checksums.sha256", "contacts.vcf", "sms.json", "call_logs.json", "calendar.json"),
+            entries.keys.toList(),
+        )
+        assertEquals(built.consumesChecksums(), entries["checksums.sha256"]!!.toString(Charsets.UTF_8))
+        assertTrue(entries["manifest.json"]!!.toString(Charsets.UTF_8).contains("\"format\": \"zenkitbak\""))
+
+        val outcome = BackupFormat.inspect(built.bytes, "ZenKitBackup_20260101_000000.zenkitbak")
+        assertTrue(outcome is InspectOutcome.Success, "应校验通过：${(outcome as? InspectOutcome.Failure)?.message}")
+        val preview = (outcome as InspectOutcome.Success).preview
+        assertEquals("ZenKitBackup_20260101_000000.zenkitbak", preview.fileName)
+        assertEquals(createdAt, preview.createdAt)
+        assertEquals(built.bytes.size.toLong(), preview.sizeBytes)
+        assertEquals(BackupCounts(2, 2, 1, 1), preview.counts)
+        assertEquals(samplePayload(), preview.payload)
+    }
+
+    private fun BuiltArchive.consumesChecksums(): String = checksumsText
+
+    @Test
+    fun manifestCanBeParsedForHistoryList() {
+        val built = build()
+        val manifest = BackupFormat.parseManifest(BackupFormat.encodeManifest(built.manifest))
+        assertNotNull(manifest)
+        assertEquals(built.manifest.counts, manifest.counts)
+        assertEquals(built.manifest.files, manifest.files)
+        assertEquals(built.manifest.payloadSha256, manifest.payloadSha256)
+        assertNull(BackupFormat.parseManifest("不是 JSON".toByteArray()))
+        assertNull(BackupFormat.parseManifest("{}".toByteArray()))
+
+        val entries = readZip(built.bytes)
+        val extracted = BackupFormat.extractManifestBytes(built.bytes.inputStream())
+        assertEquals(entries["manifest.json"]!!.toString(Charsets.UTF_8), extracted!!.toString(Charsets.UTF_8))
+    }
+
+    @Test
+    fun unselectedTypesAreOmittedAndCountsZero() {
+        val built = build(selection = BackupSelection(sms = false, callLogs = false, calendar = false))
+        val entries = readZip(built.bytes)
+        assertEquals(listOf("manifest.json", "checksums.sha256", "contacts.vcf"), entries.keys.toList())
+        assertEquals(BackupCounts(contacts = 2), built.manifest.counts)
+        val outcome = BackupFormat.inspect(built.bytes, "only-contacts.zenkitbak")
+        assertTrue(outcome is InspectOutcome.Success)
+        val payload = (outcome as InspectOutcome.Success).preview.payload
+        assertEquals(2, payload.contacts.size)
+        assertTrue(payload.sms.isEmpty() && payload.callLogs.isEmpty() && payload.calendarEvents.isEmpty())
+    }
+
+    @Test
+    fun tamperedPayloadIsRejected() {
+        val built = build()
+        val entries = readZip(built.bytes)
+        entries["sms.json"] = "[]".toByteArray()
+        val outcome = BackupFormat.inspect(writeZip(entries), "tampered.zenkitbak")
+        assertTrue(outcome is InspectOutcome.Failure)
+        assertTrue(outcome.message.contains("校验") || outcome.message.contains("不一致"), outcome.message)
+    }
+
+    @Test
+    fun tamperedManifestIsRejected() {
+        val built = build()
+        val entries = readZip(built.bytes)
+        val manifestText = entries["manifest.json"]!!.toString(Charsets.UTF_8)
+        entries["manifest.json"] = manifestText.replace("\"contacts\": 2", "\"contacts\": 3").toByteArray()
+        val outcome = BackupFormat.inspect(writeZip(entries), "tampered-manifest.zenkitbak")
+        assertTrue(outcome is InspectOutcome.Failure)
+        assertTrue(outcome.message.contains("校验") || outcome.message.contains("不一致"), outcome.message)
+    }
+
+    @Test
+    fun missingOrCorruptManifestAndNonZipAreRejected() {
+        val built = build()
+        val entries = readZip(built.bytes)
+        val noManifest = LinkedHashMap(entries)
+        noManifest.remove("manifest.json")
+        val r1 = BackupFormat.inspect(writeZip(noManifest), "no-manifest.zenkitbak")
+        assertTrue(r1 is InspectOutcome.Failure && r1.message.contains("manifest.json"))
+
+        entries["manifest.json"] = "{broken".toByteArray()
+        val r2 = BackupFormat.inspect(writeZip(entries), "broken-manifest.zenkitbak")
+        assertTrue(r2 is InspectOutcome.Failure && r2.message.contains("manifest.json"))
+
+        val r3 = BackupFormat.inspect("not a zip".toByteArray(), "x.zenkitbak")
+        assertTrue(r3 is InspectOutcome.Failure)
+        val r4 = BackupFormat.inspect(ByteArray(0), "empty.zenkitbak")
+        assertTrue(r4 is InspectOutcome.Failure)
+    }
+
+    @Test
+    fun newerFormatVersionIsRejectedWithClearMessage() {
+        val built = build()
+        val entries = readZip(built.bytes)
+        val manifestText = entries["manifest.json"]!!.toString(Charsets.UTF_8)
+        entries["manifest.json"] = manifestText.replace("\"formatVersion\": 1", "\"formatVersion\": 2").toByteArray()
+        val outcome = BackupFormat.inspect(writeZip(entries), "future.zenkitbak")
+        assertTrue(outcome is InspectOutcome.Failure)
+        assertTrue(outcome.message.contains("版本较新"), outcome.message)
+    }
+
+    @Test
+    fun foreignZipAndZipSlipAndExtraEntryAreRejected() {
+        val foreign = writeZip(linkedMapOf("manifest.json" to "{\"format\":\"other\"}".toByteArray()))
+        val r1 = BackupFormat.inspect(foreign, "foreign.zenkitbak")
+        assertTrue(r1 is InspectOutcome.Failure)
+
+        val built = build()
+        val entries = readZip(built.bytes)
+        val withSlip = LinkedHashMap(entries)
+        withSlip["../evil.txt"] = "x".toByteArray()
+        val r2 = BackupFormat.inspect(writeZip(withSlip), "slip.zenkitbak")
+        assertTrue(r2 is InspectOutcome.Failure && r2.message.contains("非法路径"), r2.toString())
+
+        val withUndeclared = LinkedHashMap(entries)
+        withUndeclared["extra.json"] = "[]".toByteArray()
+        val r3 = BackupFormat.inspect(writeZip(withUndeclared), "extra.zenkitbak")
+        assertTrue(r3 is InspectOutcome.Failure)
+    }
+
+    @Test
+    fun manifestWithoutContactsIsRejected() {
+        val built = build()
+        val entries = readZip(built.bytes)
+        entries.remove("contacts.vcf")
+        val outcome = BackupFormat.inspect(writeZip(entries), "no-contacts.zenkitbak")
+        assertTrue(outcome is InspectOutcome.Failure)
+    }
+
+    @Test
+    fun payloadJsonCodecsRoundTrip() {
+        val payload = samplePayload()
+        assertEquals(payload.sms, BackupFormat.decodeSms(BackupFormat.encodeSms(payload.sms)))
+        assertEquals(payload.callLogs, BackupFormat.decodeCallLogs(BackupFormat.encodeCallLogs(payload.callLogs)))
+        assertEquals(payload.calendarEvents, BackupFormat.decodeCalendarEvents(BackupFormat.encodeCalendarEvents(payload.calendarEvents)))
+        assertTrue(BackupFormat.decodeSms("[]".toByteArray()).isEmpty())
+        var threw = false
+        try {
+            BackupFormat.decodeSms("{}".toByteArray())
+        } catch (_: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue(threw)
+    }
+
+    @Test
+    fun filesHelpersFormatNameSizeAndTime() {
+        val name = BackupFiles.generateFileName(createdAt)
+        assertTrue(Regex("ZenKitBackup_\\d{8}_\\d{6}\\.zenkitbak").matches(name), name)
+        assertEquals("512 B", BackupFiles.formatSize(512))
+        assertEquals("1.0 KB", BackupFiles.formatSize(1024))
+        assertEquals("1.5 KB", BackupFiles.formatSize(1536))
+        assertEquals("5.0 MB", BackupFiles.formatSize(5L * 1024 * 1024))
+        assertTrue(Regex("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}").matches(BackupFiles.formatDateTime(createdAt)))
+        assertEquals("0123456789abcdef…", BackupFiles.shortChecksum("0123456789abcdef0123456789abcdef"))
+        assertEquals("short", BackupFiles.shortChecksum("short"))
+    }
+}
