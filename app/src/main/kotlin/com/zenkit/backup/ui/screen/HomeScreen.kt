@@ -1,0 +1,590 @@
+package com.zenkit.backup.ui.screen
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.zenkit.backup.domain.BackupCounts
+import com.zenkit.backup.domain.BackupFiles
+import com.zenkit.backup.domain.DataType
+import com.zenkit.backup.domain.ExportResult
+import com.zenkit.backup.domain.ExportStage
+import com.zenkit.backup.ui.BackupUiState
+import com.zenkit.backup.ui.components.BackupCard
+import com.zenkit.backup.ui.components.BackupGlyph
+import com.zenkit.backup.ui.components.BadgeChip
+import com.zenkit.backup.ui.components.CalendarGlyph
+import com.zenkit.backup.ui.components.CallGlyph
+import com.zenkit.backup.ui.components.CheckCircleGlyph
+import com.zenkit.backup.ui.components.ChevronRightGlyph
+import com.zenkit.backup.ui.components.ContactsGlyph
+import com.zenkit.backup.ui.components.LockGlyph
+import com.zenkit.backup.ui.components.PrimaryButton
+import com.zenkit.backup.ui.components.SectionLabel
+import com.zenkit.backup.ui.components.ShieldGlyph
+import com.zenkit.backup.ui.components.ShieldPlainGlyph
+import com.zenkit.backup.ui.components.SmsGlyph
+import com.zenkit.backup.ui.components.StatusCard
+import com.zenkit.backup.ui.components.StatusTone
+import com.zenkit.backup.ui.components.WarningGlyph
+import com.zenkit.backup.ui.detail
+import com.zenkit.backup.ui.label
+import com.zenkit.backup.ui.progressFraction
+import com.zenkit.backup.ui.theme.BackupCardShape
+import com.zenkit.backup.ui.theme.BackupDesign
+import com.zenkit.backup.ui.theme.BackupPillShape
+import com.zenkit.backup.ui.theme.BackupSmallShape
+
+@Composable
+fun DataTypeIcon(type: DataType, size: Dp, tint: Color) {
+    when (type) {
+        DataType.CONTACTS -> ContactsGlyph(modifier = Modifier.size(size), tint = tint)
+        DataType.SMS -> SmsGlyph(modifier = Modifier.size(size), tint = tint)
+        DataType.CALL_LOGS -> CallGlyph(modifier = Modifier.size(size), tint = tint)
+        DataType.CALENDAR -> CalendarGlyph(modifier = Modifier.size(size), tint = tint)
+    }
+}
+
+/** 备份页：安全头部插画 + 权限进度 + 数据勾选 + 一键备份 + 进度 / 结果卡片。 */
+@Composable
+fun HomeScreen(
+    state: BackupUiState,
+    onToggleType: (DataType, Boolean) -> Unit,
+    onStartExport: () -> Unit,
+    onOpenPermissions: () -> Unit,
+) {
+    val palette = BackupDesign.palette
+    val colors = MaterialTheme.colorScheme
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp),
+    ) {
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "备份换机",
+                    fontSize = 32.sp,
+                    lineHeight = 38.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.4).sp,
+                    color = colors.onBackground,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "把本机数据打包成可校验的迁移文件",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.mutedText,
+                )
+            }
+            com.zenkit.backup.ui.components.CircleIconButton(
+                contentDescription = "权限引导",
+                onClick = onOpenPermissions,
+            ) { tint ->
+                ShieldGlyph(modifier = Modifier.size(22.dp), tint = tint)
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        HeroBanner()
+
+        Spacer(Modifier.height(12.dp))
+        PermissionSummaryCard(state = state, onClick = onOpenPermissions)
+
+        Spacer(Modifier.height(4.dp))
+        SectionLabel("选择要备份的数据")
+        BackupCard(contentPadding = 0.dp) {
+            DataType.entries.forEachIndexed { index, type ->
+                DataTypeRow(
+                    type = type,
+                    checked = state.selection.isSelected(type),
+                    locked = type == DataType.CONTACTS,
+                    granted = state.permissions[type] == true,
+                    onToggle = { enabled -> onToggleType(type, enabled) },
+                )
+                if (index != DataType.entries.lastIndex) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .height(1.dp)
+                            .background(palette.divider),
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        val missing = state.missingSelected
+        if (missing.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WarningGlyph(
+                    modifier = Modifier.size(16.dp),
+                    tint = palette.warningContent,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "还有 ${missing.size} 项数据未授权，开始备份时会引导你完成授权",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.warningContent,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        PrimaryButton(
+            text = if (state.exporting) "正在备份…" else "开始备份",
+            onClick = onStartExport,
+            enabled = !state.exporting,
+            loading = state.exporting,
+        )
+
+        AnimatedVisibility(
+            visible = state.exporting,
+            enter = fadeIn() + slideInVertically { it / 6 },
+            exit = fadeOut(),
+        ) {
+            Column {
+                Spacer(Modifier.height(14.dp))
+                ExportProgressCard(stage = state.exportStage)
+            }
+        }
+
+        AnimatedVisibility(
+            visible = state.exportResult != null && !state.exporting,
+            enter = fadeIn() + slideInVertically { it / 6 },
+            exit = fadeOut(),
+        ) {
+            Column {
+                Spacer(Modifier.height(14.dp))
+                AnimatedContent(targetState = state.exportResult, label = "exportResult") { result ->
+                    when (result) {
+                        is ExportResult.Success -> ExportSuccessCard(result)
+                        is ExportResult.Failure -> StatusCard(
+                            title = "备份失败",
+                            description = result.message,
+                            tone = StatusTone.ERROR,
+                        )
+                        null -> Spacer(Modifier.height(1.dp))
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "备份文件保存在「文档/ZenKitBackup」（Android 9 及以下为应用专属文档目录），不会上传到任何服务器。",
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.mutedText,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun HeroBanner() {
+    val palette = BackupDesign.palette
+    val transition = rememberInfiniteTransition(label = "heroPulse")
+    val pulse = transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2400, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "heroPulseValue",
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(152.dp)
+            .clip(BackupCardShape)
+            .background(Brush.linearGradient(listOf(palette.heroStart, palette.heroEnd))),
+    ) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 20.dp, end = 128.dp, top = 18.dp, bottom = 18.dp),
+        ) {
+            Text(
+                text = "本地离线备份",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = palette.onHero,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "联系人 · 短信 · 通话记录 · 日历事件\n打包为带清单与 SHA-256 校验的 .zenkitbak",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.onHeroMuted,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "纯本地 · 无网络权限",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.onHero,
+                modifier = Modifier
+                    .clip(BackupPillShape)
+                    .background(Color.White.copy(alpha = 0.2f))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 16.dp)
+                .size(112.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val maxRadius = size.minDimension / 2f
+                for (i in 0..2) {
+                    val phase = (pulse.value + i / 3f) % 1f
+                    val radius = maxRadius * (0.45f + phase * 0.5f)
+                    drawCircle(
+                        color = Color.White.copy(alpha = (1f - phase) * 0.35f),
+                        radius = radius,
+                        center = center,
+                        style = Stroke(width = 1.6.dp.toPx()),
+                    )
+                }
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.18f),
+                    radius = maxRadius * 0.42f,
+                    center = center,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(BackupPillShape)
+                    .background(Color.White.copy(alpha = 0.22f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                ShieldGlyph(modifier = Modifier.size(28.dp), tint = palette.onHero)
+            }
+            ShieldPlainGlyph(
+                modifier = Modifier.size(96.dp),
+                tint = Color.White.copy(alpha = 0.14f),
+                strokeScale = 1.2f,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PermissionSummaryCard(
+    state: BackupUiState,
+    onClick: () -> Unit,
+) {
+    val palette = BackupDesign.palette
+    val colors = MaterialTheme.colorScheme
+    val fraction by animateFloatAsState(
+        targetValue = state.grantedCount / state.totalPermissions.toFloat(),
+        animationSpec = tween(420),
+        label = "permissionProgress",
+    )
+    val allGranted = state.grantedCount == state.totalPermissions
+
+    BackupCard(
+        modifier = Modifier.clickable(role = Role.Button, onClick = onClick),
+        contentPadding = 14.dp,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(BackupSmallShape)
+                    .background(
+                        if (allGranted) palette.successContainer else colors.primaryContainer,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                ShieldGlyph(
+                    modifier = Modifier.size(22.dp),
+                    tint = if (allGranted) palette.successContent else colors.onPrimaryContainer,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "权限准备",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.onSurface,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    if (allGranted) {
+                        BadgeChip("已就绪", palette.successContainer, palette.successContent)
+                    } else {
+                        BadgeChip("${state.grantedCount} / ${state.totalPermissions}", colors.primaryContainer, colors.onPrimaryContainer)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(BackupPillShape)
+                        .background(palette.track),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                            .height(6.dp)
+                            .clip(BackupPillShape)
+                            .background(if (allGranted) palette.success else colors.primary),
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            ChevronRightGlyph(modifier = Modifier.size(18.dp), tint = palette.mutedText)
+        }
+    }
+}
+
+@Composable
+private fun DataTypeRow(
+    type: DataType,
+    checked: Boolean,
+    locked: Boolean,
+    granted: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    val palette = BackupDesign.palette
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = !locked, role = Role.Switch) { onToggle(!checked) }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(BackupSmallShape)
+                .background(palette.innerTile),
+            contentAlignment = Alignment.Center,
+        ) {
+            DataTypeIcon(type = type, size = 22.dp, tint = colors.primary)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = type.label(),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onSurface,
+                )
+                Spacer(Modifier.width(6.dp))
+                if (locked) {
+                    BadgeChip("必选", colors.primaryContainer, colors.onPrimaryContainer)
+                } else if (!granted) {
+                    BadgeChip("未授权", palette.warningContainer, palette.warningContent)
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = type.detail(),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.mutedText,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        if (locked) {
+            LockGlyph(modifier = Modifier.size(18.dp), tint = palette.mutedText)
+        } else {
+            Switch(
+                checked = checked,
+                onCheckedChange = onToggle,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = colors.onPrimary,
+                    checkedTrackColor = colors.primary,
+                    uncheckedThumbColor = palette.mutedText,
+                    uncheckedTrackColor = palette.innerTile,
+                    uncheckedBorderColor = palette.cardBorder,
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExportProgressCard(stage: ExportStage?) {
+    val palette = BackupDesign.palette
+    val colors = MaterialTheme.colorScheme
+    val target = stage?.progressFraction() ?: 0.06f
+    val progress by animateFloatAsState(
+        targetValue = target,
+        animationSpec = tween(360),
+        label = "exportStageProgress",
+    )
+    BackupCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BackupGlyph(modifier = Modifier.size(20.dp), tint = colors.primary)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = stage?.label() ?: "正在准备备份…",
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.onSurface,
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(BackupPillShape)
+                .background(palette.track),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(progress.coerceIn(0f, 1f))
+                    .height(8.dp)
+                    .clip(BackupPillShape)
+                    .background(Brush.horizontalGradient(listOf(palette.heroStart, palette.heroEnd))),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "请保持应用在前台，数据只在设备本地读写。",
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.mutedText,
+        )
+    }
+}
+
+@Composable
+private fun ExportSuccessCard(result: ExportResult.Success) {
+    val info = result.info
+    val palette = BackupDesign.palette
+    val colors = MaterialTheme.colorScheme
+    BackupCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CheckCircleGlyph(modifier = Modifier.size(24.dp), tint = palette.success)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = "备份完成",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = info.fileName,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.onSurface,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "保存位置：${info.location}",
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.mutedText,
+        )
+        Spacer(Modifier.height(12.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(BackupSmallShape)
+                .background(palette.fieldBackground)
+                .padding(12.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ResultValueRow("条目数量", countSummary(info.counts))
+                ResultValueRow("文件大小", BackupFiles.formatSize(info.sizeBytes))
+                ResultValueRow("清单校验值", BackupFiles.shortChecksum(info.checksum))
+                ResultValueRow("创建时间", BackupFiles.formatDateTime(info.createdAt))
+            }
+        }
+    }
+}
+
+@Composable
+fun ResultValueRow(label: String, value: String) {
+    val palette = BackupDesign.palette
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.width(84.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.mutedText,
+        )
+        Text(
+            text = value,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            color = colors.onSurface,
+        )
+    }
+}
+
+fun countSummary(counts: BackupCounts): String = listOf(
+    "联系人 ${counts.contacts}",
+    "短信 ${counts.sms}",
+    "通话记录 ${counts.callLogs}",
+    "日历事件 ${counts.calendarEvents}",
+).joinToString(" · ")

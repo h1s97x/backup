@@ -1,0 +1,291 @@
+package com.zenkit.backup.ui
+
+import com.zenkit.backup.domain.BackupCounts
+import com.zenkit.backup.domain.BackupGateway
+import com.zenkit.backup.domain.BackupManifest
+import com.zenkit.backup.domain.BackupPayload
+import com.zenkit.backup.domain.BackupSelection
+import com.zenkit.backup.domain.BackupSettings
+import com.zenkit.backup.domain.ContactRecord
+import com.zenkit.backup.domain.DataType
+import com.zenkit.backup.domain.DeviceInfo
+import com.zenkit.backup.domain.ExportInfo
+import com.zenkit.backup.domain.ExportResult
+import com.zenkit.backup.domain.ExportStage
+import com.zenkit.backup.domain.HistoryEntry
+import com.zenkit.backup.domain.ImportPreview
+import com.zenkit.backup.domain.InspectResult
+import com.zenkit.backup.domain.LabeledValue
+import com.zenkit.backup.domain.RestoreSummary
+import com.zenkit.backup.domain.SettingsStore
+import com.zenkit.backup.domain.ThemeMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class BackupViewModelTest {
+
+    private class FakeGateway : BackupGateway {
+        val granted = mutableSetOf<DataType>()
+        val exportCalls = mutableListOf<BackupSelection>()
+        var exportImpl: (suspend (BackupSelection, (ExportStage) -> Unit) -> ExportResult)? = null
+        var history: List<HistoryEntry> = emptyList()
+        var inspectResult: InspectResult = InspectResult.Failure("找不到备份文件")
+        val restoreCalls = mutableListOf<BackupPayload>()
+        var restoreResult: RestoreSummary = RestoreSummary(1, 1, 0)
+
+        override fun isPermissionGranted(type: DataType): Boolean = type in granted
+
+        override suspend fun export(selection: BackupSelection, onProgress: (ExportStage) -> Unit): ExportResult {
+            exportCalls.add(selection)
+            return exportImpl?.invoke(selection, onProgress)
+                ?: ExportResult.Success(
+                    ExportInfo(
+                        fileName = "ZenKitBackup_test.zenkitbak",
+                        sizeBytes = 2048,
+                        checksum = "a".repeat(64),
+                        counts = BackupCounts(contacts = 1),
+                        createdAt = 1_767_000_000_000,
+                        location = "文档/ZenKitBackup",
+                    ),
+                )
+        }
+
+        override suspend fun listHistory(): List<HistoryEntry> = history
+
+        override suspend fun inspect(id: String): InspectResult = inspectResult
+
+        override suspend fun restoreContacts(payload: BackupPayload): RestoreSummary {
+            restoreCalls.add(payload)
+            return restoreResult
+        }
+    }
+
+    private class FakeSettingsStore(var settings: BackupSettings = BackupSettings()) : SettingsStore {
+        var saveCount = 0
+        override fun load(): BackupSettings = settings
+        override fun save(settings: BackupSettings) {
+            saveCount++
+            this.settings = settings
+        }
+    }
+
+    private fun viewModel(
+        gateway: FakeGateway = FakeGateway(),
+        settingsStore: FakeSettingsStore = FakeSettingsStore(),
+    ) = BackupViewModel(gateway, settingsStore, CoroutineScope(Dispatchers.Unconfined))
+
+    private fun preview(contacts: List<ContactRecord>): ImportPreview {
+        val payload = BackupPayload(contacts = contacts)
+        val counts = payload.counts()
+        return ImportPreview(
+            fileName = "ZenKitBackup_demo.zenkitbak",
+            createdAt = 1_767_000_000_000,
+            sizeBytes = 1234,
+            manifest = BackupManifest(
+                format = "zenkitbak",
+                formatVersion = 1,
+                app = "com.zenkit.backup",
+                appVersion = "0.1.0",
+                createdAt = 1_767_000_000_000,
+                device = DeviceInfo(),
+                counts = counts,
+                files = emptyList(),
+                payloadSha256 = "0".repeat(64),
+            ),
+            payload = payload,
+        )
+    }
+
+    @Test
+    fun initialStateReadsSettingsPermissionsAndHistory() {
+        val gateway = FakeGateway().apply {
+            granted.add(DataType.CONTACTS)
+            history = listOf(HistoryEntry("id-1", "a.zenkitbak", 1L, 10L, BackupCounts(contacts = 1), null))
+        }
+        val settings = BackupSettings(themeMode = ThemeMode.DARK, defaultSms = false)
+        val vm = viewModel(gateway, FakeSettingsStore(settings))
+        val state = vm.state.value
+        assertEquals(settings, state.settings)
+        assertEquals(BackupSelection(sms = false), state.selection)
+        assertEquals(true, state.permissions[DataType.CONTACTS])
+        assertEquals(false, state.permissions[DataType.SMS])
+        assertEquals(1, state.grantedCount)
+        assertEquals(4, state.totalPermissions)
+        assertEquals(listOf(DataType.CALL_LOGS, DataType.CALENDAR), state.missingSelected)
+        assertEquals(1, state.history.size)
+        assertFalse(state.historyLoading)
+    }
+
+    @Test
+    fun toggleTypeIgnoresContactsAndUpdatesOptionalTypes() {
+        val vm = viewModel()
+        vm.toggleType(DataType.CONTACTS, false)
+        assertTrue(vm.state.value.selection.isSelected(DataType.CONTACTS))
+        vm.toggleType(DataType.SMS, false)
+        assertFalse(vm.state.value.selection.sms)
+        vm.toggleType(DataType.CALENDAR, false)
+        assertFalse(vm.state.value.selection.calendar)
+        // 联系人始终必选且未授权，因此未授权清单为联系人与通话记录
+        assertEquals(listOf(DataType.CONTACTS, DataType.CALL_LOGS), vm.state.value.missingSelected)
+    }
+
+    @Test
+    fun settingsUpdatesPersistAndSyncSelection() {
+        val store = FakeSettingsStore()
+        val vm = viewModel(settingsStore = store)
+        vm.setThemeMode(ThemeMode.LIGHT)
+        assertEquals(ThemeMode.LIGHT, store.settings.themeMode)
+        assertEquals(ThemeMode.LIGHT, vm.state.value.settings.themeMode)
+        val savesAfterTheme = store.saveCount
+
+        vm.setDefaultExport(DataType.SMS, false)
+        vm.setDefaultExport(DataType.CONTACTS, false)
+        assertFalse(store.settings.defaultSms)
+        assertTrue(store.settings.defaultCallLogs)
+        assertTrue(store.settings.defaultCalendar)
+        assertFalse(vm.state.value.selection.sms)
+        assertTrue(vm.state.value.selection.isSelected(DataType.CONTACTS))
+        assertEquals(savesAfterTheme + 1, store.saveCount)
+    }
+
+    @Test
+    fun startExportBlockedWithoutPermission() {
+        val gateway = FakeGateway()
+        val vm = viewModel(gateway)
+        val started = vm.startExport()
+        assertFalse(started)
+        assertTrue(gateway.exportCalls.isEmpty())
+        assertFalse(vm.state.value.exporting)
+        val message = vm.state.value.message
+        assertNotNull(message)
+        assertTrue(message.text.contains("通讯录"), message.text)
+    }
+
+    @Test
+    fun startExportSuccessRecordsStagesAndRefreshesHistory() {
+        val gateway = FakeGateway().apply {
+            granted.addAll(DataType.entries)
+            exportImpl = { _, onProgress ->
+                onProgress(ExportStage.READING_CONTACTS)
+                onProgress(ExportStage.SAVING)
+                ExportResult.Success(
+                    ExportInfo("ZenKitBackup_ok.zenkitbak", 4096, "b".repeat(64), BackupCounts(contacts = 2, sms = 1), 1_767_000_000_000, "文档/ZenKitBackup"),
+                )
+            }
+        }
+        val vm = viewModel(gateway)
+        gateway.history = listOf(HistoryEntry("id-ok", "ZenKitBackup_ok.zenkitbak", 1_767_000_000_000, 4096, BackupCounts(contacts = 2, sms = 1), "b".repeat(64)))
+        val started = vm.startExport()
+        assertTrue(started)
+        val state = vm.state.value
+        assertFalse(state.exporting)
+        assertNull(state.exportStage)
+        val result = assertIs<ExportResult.Success>(state.exportResult)
+        assertEquals("ZenKitBackup_ok.zenkitbak", result.info.fileName)
+        assertEquals(listOf(BackupSelection()), gateway.exportCalls)
+        assertEquals(1, state.history.size)
+        assertEquals("id-ok", state.history.single().id)
+        assertEquals("备份完成：ZenKitBackup_ok.zenkitbak", state.message?.text)
+    }
+
+    @Test
+    fun startExportFailureSurfacesMessage() {
+        val gateway = FakeGateway().apply {
+            granted.addAll(DataType.entries)
+            exportImpl = { _, _ -> ExportResult.Failure("备份失败：磁盘已满") }
+        }
+        val vm = viewModel(gateway)
+        assertTrue(vm.startExport())
+        val state = vm.state.value
+        assertFalse(state.exporting)
+        assertEquals("备份失败：磁盘已满", assertIs<ExportResult.Failure>(state.exportResult).message)
+        assertEquals("备份失败：磁盘已满", state.message?.text)
+    }
+
+    @Test
+    fun onResumeRefreshesPermissions() {
+        val gateway = FakeGateway()
+        val vm = viewModel(gateway)
+        assertEquals(0, vm.state.value.grantedCount)
+        gateway.granted.add(DataType.CONTACTS)
+        gateway.granted.add(DataType.SMS)
+        vm.onResume()
+        assertEquals(2, vm.state.value.grantedCount)
+        assertEquals(listOf(DataType.CALL_LOGS, DataType.CALENDAR), vm.state.value.missingSelected)
+    }
+
+    @Test
+    fun inspectAndRestoreFlow() {
+        val gateway = FakeGateway().apply {
+            inspectResult = InspectResult.Success(preview(listOf(ContactRecord("测试甲", phones = listOf(LabeledValue("13800000001", "CELL"))))))
+        }
+        val vm = viewModel(gateway)
+        vm.inspectBackup("content://demo")
+        assertEquals(false, vm.state.value.inspecting)
+        assertNotNull(vm.state.value.importPreview)
+        assertNull(vm.state.value.importError)
+
+        // 未授权通讯录时拒绝恢复
+        assertFalse(vm.restoreContacts())
+        assertTrue(gateway.restoreCalls.isEmpty())
+        assertTrue(vm.state.value.message!!.text.contains("通讯录"))
+
+        gateway.granted.add(DataType.CONTACTS)
+        vm.onResume()
+        assertTrue(vm.restoreContacts())
+        assertEquals(1, gateway.restoreCalls.size)
+        assertEquals("恢复完成：成功 1 条联系人", vm.state.value.message?.text)
+        assertEquals(1, vm.state.value.restoreSummary?.succeeded)
+
+        gateway.restoreResult = RestoreSummary(1, 0, 1, listOf("测试甲: 写入失败"))
+        vm.restoreContacts()
+        assertEquals(1, vm.state.value.restoreSummary?.failed)
+        assertEquals("恢复完成：成功 0 条，失败 1 条", vm.state.value.message?.text)
+
+        vm.clearImport()
+        assertNull(vm.state.value.importPreview)
+        assertNull(vm.state.value.restoreSummary)
+    }
+
+    @Test
+    fun inspectFailureAndEmptyContactsAreHandled() {
+        val gateway = FakeGateway()
+        val vm = viewModel(gateway)
+        vm.inspectBackup("content://broken")
+        assertNull(vm.state.value.importPreview)
+        assertEquals("找不到备份文件", vm.state.value.importError)
+
+        gateway.inspectResult = InspectResult.Success(preview(emptyList()))
+        gateway.granted.add(DataType.CONTACTS)
+        vm.onResume()
+        vm.inspectBackup("content://empty")
+        assertNotNull(vm.state.value.importPreview)
+        assertFalse(vm.restoreContacts())
+        assertTrue(gateway.restoreCalls.isEmpty())
+        assertTrue(vm.state.value.message!!.text.contains("没有联系人"))
+
+        vm.inspectBackup("")
+        assertNotNull(vm.state.value.importPreview)
+    }
+
+    @Test
+    fun notifyMissingPermissionsAndDismissMessage() {
+        val vm = viewModel()
+        vm.notifyMissingPermissions(listOf(DataType.CONTACTS, DataType.SMS))
+        val message = vm.state.value.message!!
+        assertEquals("请先完成「通讯录、短信」权限授权", message.text)
+        vm.dismissMessage(message.id + 100)
+        assertNotNull(vm.state.value.message)
+        vm.dismissMessage(message.id)
+        assertNull(vm.state.value.message)
+        vm.notifyMissingPermissions(emptyList())
+        assertNull(vm.state.value.message)
+    }
+}

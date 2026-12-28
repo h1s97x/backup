@@ -1,0 +1,232 @@
+package com.zenkit.backup.ui
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.zenkit.backup.domain.BackupGateway
+import com.zenkit.backup.domain.BackupSettings
+import com.zenkit.backup.domain.DataType
+import com.zenkit.backup.domain.ExportResult
+import com.zenkit.backup.domain.InspectResult
+import com.zenkit.backup.domain.RestoreSummary
+import com.zenkit.backup.domain.SettingsStore
+import com.zenkit.backup.domain.ThemeMode
+import com.zenkit.backup.domain.UiMessage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+class BackupViewModel(
+    private val gateway: BackupGateway,
+    private val settingsStore: SettingsStore,
+    scope: CoroutineScope? = null,
+) : ViewModel() {
+
+    private val workScope: CoroutineScope = scope ?: viewModelScope
+    private var messageCounter = 0L
+
+    private val _state = MutableStateFlow(initialState())
+    val state: StateFlow<BackupUiState> = _state.asStateFlow()
+
+    init {
+        refreshHistory()
+    }
+
+    private fun initialState(): BackupUiState {
+        val settings = settingsStore.load()
+        return BackupUiState(
+            settings = settings,
+            selection = settings.defaultSelection(),
+            permissions = readPermissions(),
+        )
+    }
+
+    private fun readPermissions(): Map<DataType, Boolean> =
+        DataType.entries.associateWith { gateway.isPermissionGranted(it) }
+
+    fun refreshPermissions() {
+        _state.update { it.copy(permissions = readPermissions()) }
+    }
+
+    fun onResume() {
+        refreshPermissions()
+    }
+
+    fun toggleType(type: DataType, enabled: Boolean) {
+        if (type == DataType.CONTACTS) return
+        _state.update { it.copy(selection = it.selection.with(type, enabled)) }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        updateSettings { it.copy(themeMode = mode) }
+    }
+
+    fun setDefaultExport(type: DataType, enabled: Boolean) {
+        if (type == DataType.CONTACTS) return
+        updateSettings { settings ->
+            _state.update { state -> state.copy(selection = state.selection.with(type, enabled)) }
+            when (type) {
+                DataType.SMS -> settings.copy(defaultSms = enabled)
+                DataType.CALL_LOGS -> settings.copy(defaultCallLogs = enabled)
+                DataType.CALENDAR -> settings.copy(defaultCalendar = enabled)
+                DataType.CONTACTS -> settings
+            }
+        }
+    }
+
+    private fun updateSettings(transform: (BackupSettings) -> BackupSettings) {
+        val current = _state.value.settings
+        val updated = transform(current)
+        if (updated != current) {
+            settingsStore.save(updated)
+            _state.update { it.copy(settings = updated) }
+        }
+    }
+
+    /** 返回 true 表示已开始导出；权限未齐时只提示并返回 false（由界面引导到权限页）。 */
+    fun startExport(): Boolean {
+        val snapshot = _state.value
+        if (snapshot.exporting) return false
+        val missing = snapshot.missingSelected
+        if (missing.isNotEmpty()) {
+            postMessage("还有 ${missing.size} 项数据未授权（${missing.joinToString("、") { typeLabel(it) }}），请先在权限引导中完成授权")
+            return false
+        }
+        _state.update { it.copy(exporting = true, exportStage = null, exportResult = null) }
+        workScope.launch {
+            val result = try {
+                gateway.export(snapshot.selection) { stage ->
+                    _state.update { it.copy(exportStage = stage) }
+                }
+            } catch (e: Exception) {
+                ExportResult.Failure("备份失败：${e.message ?: "未知错误"}")
+            }
+            _state.update { it.copy(exporting = false, exportStage = null, exportResult = result) }
+            when (result) {
+                is ExportResult.Success -> {
+                    postMessage("备份完成：${result.info.fileName}")
+                    refreshHistory()
+                }
+                is ExportResult.Failure -> postMessage(result.message)
+            }
+        }
+        return true
+    }
+
+    fun refreshHistory() {
+        _state.update { it.copy(historyLoading = true) }
+        workScope.launch {
+            val history = try {
+                gateway.listHistory()
+            } catch (_: Exception) {
+                emptyList()
+            }
+            _state.update { it.copy(history = history, historyLoading = false) }
+        }
+    }
+
+    fun inspectBackup(id: String) {
+        if (id.isBlank()) return
+        _state.update {
+            it.copy(inspecting = true, importPreview = null, importError = null, restoreSummary = null)
+        }
+        workScope.launch {
+            val result = try {
+                gateway.inspect(id)
+            } catch (e: Exception) {
+                InspectResult.Failure("无法读取备份文件：${e.message ?: "未知错误"}")
+            }
+            _state.update { state ->
+                when (result) {
+                    is InspectResult.Success -> state.copy(inspecting = false, importPreview = result.preview, importError = null)
+                    is InspectResult.Failure -> state.copy(inspecting = false, importPreview = null, importError = result.message)
+                }
+            }
+        }
+    }
+
+    fun clearImport() {
+        _state.update {
+            it.copy(inspecting = false, importPreview = null, importError = null, restoreSummary = null, restoring = false)
+        }
+    }
+
+    /** 返回 false 表示未开始恢复（无可恢复预览、权限不足或预览无联系人）。 */
+    fun restoreContacts(): Boolean {
+        val snapshot = _state.value
+        val preview = snapshot.importPreview
+        if (preview == null) {
+            postMessage("请先选择并校验备份文件")
+            return false
+        }
+        if (snapshot.restoring) return false
+        if (!gateway.isPermissionGranted(DataType.CONTACTS)) {
+            refreshPermissions()
+            postMessage("恢复联系人需要通讯录读写权限，请先在权限引导中完成授权")
+            return false
+        }
+        if (preview.payload.contacts.isEmpty()) {
+            postMessage("备份中没有联系人，无需恢复")
+            return false
+        }
+        _state.update { it.copy(restoring = true, restoreSummary = null, importError = null) }
+        workScope.launch {
+            val summary = try {
+                gateway.restoreContacts(preview.payload)
+            } catch (e: Exception) {
+                RestoreSummary(
+                    total = preview.payload.contacts.size,
+                    succeeded = 0,
+                    failed = preview.payload.contacts.size,
+                    failures = listOf("恢复失败：${e.message ?: "未知错误"}"),
+                )
+            }
+            _state.update { it.copy(restoring = false, restoreSummary = summary) }
+            postMessage(
+                if (summary.failed == 0) {
+                    "恢复完成：成功 ${summary.succeeded} 条联系人"
+                } else {
+                    "恢复完成：成功 ${summary.succeeded} 条，失败 ${summary.failed} 条"
+                },
+            )
+        }
+        return true
+    }
+
+    fun notifyMissingPermissions(types: List<DataType>) {
+        if (types.isEmpty()) return
+        val names = types.joinToString("、") { typeLabel(it) }
+        postMessage("请先完成「$names」权限授权")
+        refreshPermissions()
+    }
+
+    fun dismissMessage(id: Long) {
+        _state.update { state ->
+            if (state.message?.id == id) state.copy(message = null) else state
+        }
+    }
+
+    private fun postMessage(text: String) {
+        messageCounter += 1
+        _state.update { it.copy(message = UiMessage(messageCounter, text)) }
+    }
+
+    private fun typeLabel(type: DataType): String = when (type) {
+        DataType.CONTACTS -> "通讯录"
+        DataType.SMS -> "短信"
+        DataType.CALL_LOGS -> "通话记录"
+        DataType.CALENDAR -> "日历事件"
+    }
+
+    companion object {
+        fun factory(gateway: BackupGateway, settingsStore: SettingsStore): ViewModelProvider.Factory =
+            viewModelFactory {
+                initializer { BackupViewModel(gateway, settingsStore) }
+            }
+    }
+}
