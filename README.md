@@ -130,6 +130,10 @@ GRADLE_USER_HOME=F:/gradle ./gradlew :app:testDebugUnitTest :app:assembleDebug \
 4. **历史**：查看 `Documents/ZenKitBackup/` 下的备份（名称、时间、大小、条目数、清单校验值）；点击任一备份可直接进入导入页重新校验。
 5. **设置**：切换主题模式、调整默认备份项（同步到备份页勾选状态）、查看权限完成度与存储说明。
 
+## 模拟器实测
+
+已在 Android 16（API 36）模拟器上使用 2 个测试联系人与 1 条测试短信完成「导出 → 独立校验 → 历史 → 预览 → 恢复联系人 → 清理测试数据」全流程：导出归档 1964 字节、清单 24 条（联系人 23 · 短信 1）、逐文件与汇总 SHA-256 校验通过、恢复成功 23 / 失败 0，验证后设备数据恢复至基线。完整记录与未验项见 [docs/emulator-verification.md](docs/emulator-verification.md)。
+
 ## 图标
 
 ZenKit 图标包暂无 `backup` 资产，应用图标为**自绘占位图标**：`res/drawable/ic_launcher_background.xml`（ZenKit 橙色底）与 `res/drawable/ic_launcher_foreground.xml`（白色盾牌 + 备份箭头），通过 `mipmap-anydpi-v26/ic_launcher*.xml` 自适应图标引用。设置页「应用图标」一行亦注明此情况。

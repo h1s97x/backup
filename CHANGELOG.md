@@ -22,3 +22,9 @@
 - 纯本地离线：不申请 `INTERNET` 权限与存储权限。
 - JVM 单元测试：领域层编解码与归档校验、数据层网关与设置编解码、ViewModel 状态流转。
 - 工程文档：README（含备份格式与开源借鉴说明）、CHANGELOG、TODO、Apache-2.0 LICENSE。
+
+### 修复
+- 首页横幅由固定高度改为最小高度 152dp 并随内容自适应，避免底部「纯本地 · 无网络权限」标签被裁切（模拟器实测发现）。
+
+### 验证
+- 在 API 36 模拟器上完成测试联系人 / 短信的导出 → 校验 → 预览 → 恢复 → 清理全流程，详见 [docs/emulator-verification.md](docs/emulator-verification.md)。
