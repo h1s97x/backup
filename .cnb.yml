@@ -1,0 +1,25 @@
+main:
+  push:
+    - name: backup-skeleton-check
+      docker:
+        image: ubuntu:24.04
+      stages:
+        - name: verify-scaffold
+          script: |
+            test -f settings.gradle.kts
+            test -f app/build.gradle.kts
+            test -f README.md
+            test -f CHANGELOG.md
+            test -f TODO.md
+            test -f LICENSE
+            echo "ZenKit Backup skeleton OK. Android SDK build is available locally."
+  pull_request:
+    - name: backup-pr-skeleton-check
+      docker:
+        image: ubuntu:24.04
+      stages:
+        - name: verify-scaffold
+          script: |
+            test -f settings.gradle.kts
+            test -f app/build.gradle.kts
+            echo "ZenKit Backup PR skeleton OK."
