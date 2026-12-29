@@ -45,9 +45,9 @@ import com.zenkit.backup.ui.RestoreProgress
 import com.zenkit.backup.ui.components.AnimatedCount
 import com.zenkit.backup.ui.components.BackupCard
 import com.zenkit.backup.ui.components.BadgeChip
-import com.zenkit.backup.ui.components.ChevronRightGlyph
 import com.zenkit.backup.ui.components.CheckCircleGlyph
 import com.zenkit.backup.ui.components.CheckGlyph
+import com.zenkit.backup.ui.components.ChevronRightGlyph
 import com.zenkit.backup.ui.components.FileGlyph
 import com.zenkit.backup.ui.components.PrimaryButton
 import com.zenkit.backup.ui.components.RestoreGlyph

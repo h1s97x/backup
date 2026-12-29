@@ -113,53 +113,51 @@ class AndroidContactRestorer(context: Context) : ContactRestorer {
      * 读取本机联系人的姓名、号码（联系人表与电话表）以及 RawContacts 行号（覆盖更新用）。
      * 身份为空（无姓名无号码）的条目被过滤，保证返回顺序与判重器下标一一对应。
      */
-    private fun loadExistingContacts(): List<ExistingContact> {
-        return try {
-            val rawIds = try {
-                queryRawIds()
-            } catch (_: Exception) {
-                emptyMap()
-            }
-            val names = mutableMapOf<Long, String>()
-            val phoneNumbers = mutableMapOf<Long, MutableList<String>>()
-            resolver.query(
-                ContactsContract.Contacts.CONTENT_URI,
-                arrayOf(ContactsContract.Contacts._ID, ContactsContract.Contacts.DISPLAY_NAME),
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                val idIndex = cursor.getColumnIndexOrThrow(ContactsContract.Contacts._ID)
-                val nameIndex = cursor.getColumnIndexOrThrow(ContactsContract.Contacts.DISPLAY_NAME)
-                while (cursor.moveToNext()) {
-                    names[cursor.getLong(idIndex)] = cursor.getString(nameIndex) ?: ""
-                }
-            }
-            resolver.query(
-                Phone.CONTENT_URI,
-                arrayOf(Phone.CONTACT_ID, Phone.NUMBER),
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                val idIndex = cursor.getColumnIndexOrThrow(Phone.CONTACT_ID)
-                val numberIndex = cursor.getColumnIndexOrThrow(Phone.NUMBER)
-                while (cursor.moveToNext()) {
-                    val number = cursor.getString(numberIndex) ?: continue
-                    phoneNumbers.getOrPut(cursor.getLong(idIndex)) { mutableListOf() }.add(number)
-                }
-            }
-            val result = mutableListOf<ExistingContact>()
-            names.forEach { (id, name) ->
-                val identity = ContactIdentity.of(name, phoneNumbers[id].orEmpty())
-                if (!identity.isEmpty) {
-                    result.add(ExistingContact(identity, rawIds[id]))
-                }
-            }
-            result
+    private fun loadExistingContacts(): List<ExistingContact> = try {
+        val rawIds = try {
+            queryRawIds()
         } catch (_: Exception) {
-            emptyList()
+            emptyMap()
         }
+        val names = mutableMapOf<Long, String>()
+        val phoneNumbers = mutableMapOf<Long, MutableList<String>>()
+        resolver.query(
+            ContactsContract.Contacts.CONTENT_URI,
+            arrayOf(ContactsContract.Contacts._ID, ContactsContract.Contacts.DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            val idIndex = cursor.getColumnIndexOrThrow(ContactsContract.Contacts._ID)
+            val nameIndex = cursor.getColumnIndexOrThrow(ContactsContract.Contacts.DISPLAY_NAME)
+            while (cursor.moveToNext()) {
+                names[cursor.getLong(idIndex)] = cursor.getString(nameIndex) ?: ""
+            }
+        }
+        resolver.query(
+            Phone.CONTENT_URI,
+            arrayOf(Phone.CONTACT_ID, Phone.NUMBER),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            val idIndex = cursor.getColumnIndexOrThrow(Phone.CONTACT_ID)
+            val numberIndex = cursor.getColumnIndexOrThrow(Phone.NUMBER)
+            while (cursor.moveToNext()) {
+                val number = cursor.getString(numberIndex) ?: continue
+                phoneNumbers.getOrPut(cursor.getLong(idIndex)) { mutableListOf() }.add(number)
+            }
+        }
+        val result = mutableListOf<ExistingContact>()
+        names.forEach { (id, name) ->
+            val identity = ContactIdentity.of(name, phoneNumbers[id].orEmpty())
+            if (!identity.isEmpty) {
+                result.add(ExistingContact(identity, rawIds[id]))
+            }
+        }
+        result
+    } catch (_: Exception) {
+        emptyList()
     }
 
     /** 查询未删除的 RawContacts：联系人 id -> 第一条 RawContact 行号。 */

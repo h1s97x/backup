@@ -63,11 +63,11 @@ import kotlinx.coroutines.delay
 
 /** 全 App 统一的动效节奏：页面切换轻快、按压回弹紧致、大场景不过冲（对标 ZenKit v2 标准）。 */
 object BackupMotion {
-    const val PageMillis = 300
-    const val ViewMillis = 260
-    const val ScreenMillis = 320
-    const val StaggerStepMillis = 32L
-    const val StaggerMaxAnimated = 10
+    const val PAGE_MILLIS = 300
+    const val VIEW_MILLIS = 260
+    const val SCREEN_MILLIS = 320
+    const val STAGGER_STEP_MILLIS = 32L
+    const val STAGGER_MAX_ANIMATED = 10
     val enterEasing: Easing = FastOutSlowInEasing
     val exitEasing: Easing = FastOutLinearInEasing
     val fadeIn: FiniteAnimationSpec<Float> = tween(durationMillis = 210, easing = LinearOutSlowInEasing)
@@ -141,8 +141,8 @@ fun Modifier.tappable(
 fun Modifier.staggeredAppear(
     index: Int,
     key: Any? = index,
-    maxAnimated: Int = BackupMotion.StaggerMaxAnimated,
-    stepMillis: Long = BackupMotion.StaggerStepMillis,
+    maxAnimated: Int = BackupMotion.STAGGER_MAX_ANIMATED,
+    stepMillis: Long = BackupMotion.STAGGER_STEP_MILLIS,
 ): Modifier {
     val progress = remember(key) { Animatable(if (index >= maxAnimated) 1f else 0f) }
     LaunchedEffect(key) {
@@ -173,28 +173,32 @@ fun StaggeredItem(
 
 /** 视图切换：淡入 + 轻微放大，避免硬切。 */
 fun contentSwitchTransition(): ContentTransform =
-    (fadeIn(BackupMotion.fadeIn) + scaleIn(initialScale = 0.985f, animationSpec = tween(BackupMotion.ViewMillis, easing = BackupMotion.enterEasing))) togetherWith
+    (fadeIn(BackupMotion.fadeIn) + scaleIn(initialScale = 0.985f, animationSpec = tween(BackupMotion.VIEW_MILLIS, easing = BackupMotion.enterEasing))) togetherWith
         fadeOut(BackupMotion.fadeOut)
 
 /** 底部标签切换：按方向轻移 + 淡入淡出，幅度克制不眩晕。 */
 fun tabSwitchTransition(forward: Boolean): ContentTransform {
     val dir = if (forward) 1 else -1
-    return (slideInHorizontally(
-        animationSpec = tween(BackupMotion.PageMillis, easing = BackupMotion.enterEasing),
-    ) { width -> dir * width / 10 } + fadeIn(tween(200, easing = LinearOutSlowInEasing))) togetherWith
-        (slideOutHorizontally(
-            animationSpec = tween(BackupMotion.PageMillis - 60, easing = BackupMotion.exitEasing),
-        ) { width -> -dir * width / 12 } + fadeOut(tween(140, easing = BackupMotion.exitEasing)))
+    return (
+        slideInHorizontally(
+            animationSpec = tween(BackupMotion.PAGE_MILLIS, easing = BackupMotion.enterEasing),
+        ) { width -> dir * width / 10 } + fadeIn(tween(200, easing = LinearOutSlowInEasing))
+        ) togetherWith
+        (
+            slideOutHorizontally(
+                animationSpec = tween(BackupMotion.PAGE_MILLIS - 60, easing = BackupMotion.exitEasing),
+            ) { width -> -dir * width / 12 } + fadeOut(tween(140, easing = BackupMotion.exitEasing))
+            )
 }
 
 /** 覆盖层进入：像底部弹层一样整块从底部升起。 */
 fun overlayEnter(): EnterTransition =
-    slideInVertically(animationSpec = tween(BackupMotion.ScreenMillis, easing = BackupMotion.enterEasing)) { height -> height / 6 } +
+    slideInVertically(animationSpec = tween(BackupMotion.SCREEN_MILLIS, easing = BackupMotion.enterEasing)) { height -> height / 6 } +
         fadeIn(tween(200, easing = LinearOutSlowInEasing))
 
 /** 覆盖层退出：向下轻落并淡出。 */
 fun overlayExit(): ExitTransition =
-    slideOutVertically(animationSpec = tween(BackupMotion.ViewMillis, easing = BackupMotion.enterEasing)) { height -> height / 6 } +
+    slideOutVertically(animationSpec = tween(BackupMotion.VIEW_MILLIS, easing = BackupMotion.enterEasing)) { height -> height / 6 } +
         fadeOut(tween(160))
 
 /** 斜向流光扫过：用于进度条与加载占位的动态高光。 */

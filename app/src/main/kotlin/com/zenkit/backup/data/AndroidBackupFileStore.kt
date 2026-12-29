@@ -25,12 +25,10 @@ class AndroidBackupFileStore(context: Context) : BackupFileStore {
     override val locationLabel: String
         get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "文档/${BackupFiles.DIR_NAME}" else "应用专属文档/${BackupFiles.DIR_NAME}"
 
-    override fun writeBackup(fileName: String, bytes: ByteArray): String {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            writeToMediaStore(fileName, bytes)
-        } else {
-            writeToLegacyDir(fileName, bytes)
-        }
+    override fun writeBackup(fileName: String, bytes: ByteArray): String = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        writeToMediaStore(fileName, bytes)
+    } else {
+        writeToLegacyDir(fileName, bytes)
     }
 
     private fun writeToMediaStore(fileName: String, bytes: ByteArray): String {
@@ -74,9 +72,7 @@ class AndroidBackupFileStore(context: Context) : BackupFileStore {
         return File(base, name)
     }
 
-    override fun listBackups(): List<StoredBackupMeta> {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) listFromMediaStore() else listFromLegacyDir()
-    }
+    override fun listBackups(): List<StoredBackupMeta> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) listFromMediaStore() else listFromLegacyDir()
 
     private fun listFromMediaStore(): List<StoredBackupMeta> {
         val collection = android.provider.MediaStore.Files.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -151,21 +147,17 @@ class AndroidBackupFileStore(context: Context) : BackupFileStore {
         }
     }
 
-    private fun openStream(id: String): InputStream? {
-        return if (id.startsWith("content://")) {
-            contentResolver.openInputStream(android.net.Uri.parse(id))
-        } else {
-            val file = File(id)
-            if (file.exists()) file.inputStream() else null
-        }
+    private fun openStream(id: String): InputStream? = if (id.startsWith("content://")) {
+        contentResolver.openInputStream(android.net.Uri.parse(id))
+    } else {
+        val file = File(id)
+        if (file.exists()) file.inputStream() else null
     }
 
-    override fun readManifestBytes(id: String): ByteArray? {
-        return try {
-            openStream(id)?.use { BackupFormat.extractManifestBytes(it) }
-        } catch (_: Exception) {
-            null
-        }
+    override fun readManifestBytes(id: String): ByteArray? = try {
+        openStream(id)?.use { BackupFormat.extractManifestBytes(it) }
+    } catch (_: Exception) {
+        null
     }
 
     override fun resolveFileName(id: String): String {
@@ -187,17 +179,15 @@ class AndroidBackupFileStore(context: Context) : BackupFileStore {
         return File(id).name.ifBlank { "备份文件.zenkitbak" }
     }
 
-    override fun deleteBackup(id: String): Boolean {
-        return try {
-            if (id.startsWith("content://")) {
-                contentResolver.delete(android.net.Uri.parse(id), null, null) > 0
-            } else {
-                val file = File(id)
-                file.exists() && file.delete()
-            }
-        } catch (_: Exception) {
-            false
+    override fun deleteBackup(id: String): Boolean = try {
+        if (id.startsWith("content://")) {
+            contentResolver.delete(android.net.Uri.parse(id), null, null) > 0
+        } else {
+            val file = File(id)
+            file.exists() && file.delete()
         }
+    } catch (_: Exception) {
+        false
     }
 
     override fun renameBackup(id: String, newFileName: String): Boolean {

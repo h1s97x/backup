@@ -21,13 +21,13 @@ import com.zenkit.backup.domain.RestoreSummary
 import com.zenkit.backup.domain.SettingsStore
 import com.zenkit.backup.domain.ThemeMode
 import com.zenkit.backup.domain.UiMessage
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 class BackupViewModel(
     private val gateway: BackupGateway,
@@ -38,6 +38,7 @@ class BackupViewModel(
 
     private val workScope: CoroutineScope = scope ?: viewModelScope
     private var messageCounter = 0L
+
     @Volatile
     private var cancelRestoreRequested = false
     private val historyRequestId = AtomicLong(0)

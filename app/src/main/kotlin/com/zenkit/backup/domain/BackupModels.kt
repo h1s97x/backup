@@ -4,7 +4,8 @@ enum class DataType(val key: String) {
     CONTACTS("contacts"),
     SMS("sms"),
     CALL_LOGS("callLogs"),
-    CALENDAR("calendar");
+    CALENDAR("calendar"),
+    ;
 
     companion object {
         fun fromKey(key: String): DataType? = entries.firstOrNull { it.key == key }
@@ -12,7 +13,10 @@ enum class DataType(val key: String) {
 }
 
 enum class ThemeMode {
-    SYSTEM, LIGHT, DARK;
+    SYSTEM,
+    LIGHT,
+    DARK,
+    ;
 
     companion object {
         fun fromName(name: String?): ThemeMode = entries.firstOrNull { it.name == name } ?: SYSTEM

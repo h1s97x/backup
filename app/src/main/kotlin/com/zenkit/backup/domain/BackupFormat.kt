@@ -134,6 +134,7 @@ object BackupFormat {
             ?: throw IllegalArgumentException("短信数据不是数组")
         return array.map { row ->
             val map = row as? Map<*, *> ?: throw IllegalArgumentException("短信条目格式无效")
+
             @Suppress("UNCHECKED_CAST")
             val obj = map as Map<String, Any?>
             SmsRecord(
@@ -151,6 +152,7 @@ object BackupFormat {
             ?: throw IllegalArgumentException("通话记录数据不是数组")
         return array.map { row ->
             val map = row as? Map<*, *> ?: throw IllegalArgumentException("通话记录条目格式无效")
+
             @Suppress("UNCHECKED_CAST")
             val obj = map as Map<String, Any?>
             CallLogRecord(
@@ -168,6 +170,7 @@ object BackupFormat {
             ?: throw IllegalArgumentException("日历数据不是数组")
         return array.map { row ->
             val map = row as? Map<*, *> ?: throw IllegalArgumentException("日历条目格式无效")
+
             @Suppress("UNCHECKED_CAST")
             val obj = map as Map<String, Any?>
             CalendarEventRecord(
