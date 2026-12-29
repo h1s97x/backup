@@ -139,4 +139,96 @@ class ContactDedupeTest {
         dedupe.replace(0, ContactIdentity.of("", emptyList()))
         assertEquals(0, dedupe.findMatchIndex(contact("张三新名", "13800000009")))
     }
+
+    @Test
+    fun normalizePhoneCountryCodeLengthRulesAndNonDigitInput() {
+        assertEquals("13800000001", ContactIdentity.normalizePhone("+86 13800000001"))
+        assertEquals("13800000001", ContactIdentity.normalizePhone("008613800000001"))
+        assertEquals("86", ContactIdentity.normalizePhone("86"))
+        assertEquals("0086", ContactIdentity.normalizePhone("0086"))
+        assertEquals("0013800000001", ContactIdentity.normalizePhone("0013800000001"))
+        assertEquals("00000000000", ContactIdentity.normalizePhone("8600000000000"))
+        assertEquals("", ContactIdentity.normalizePhone(""))
+        assertEquals("", ContactIdentity.normalizePhone("+"))
+        assertEquals("", ContactIdentity.normalizePhone("全角１３８"))
+    }
+
+    @Test
+    fun identityFromDisplayNameFallbackAndOfDeduplicatesPhones() {
+        val fallback = ContactIdentity.from(ContactRecord(displayName = "  ", givenName = "三", familyName = "张"))
+        assertEquals("张三", fallback.name)
+        assertTrue(fallback.phones.isEmpty())
+
+        val identity = ContactIdentity.of("Alice", listOf("+86 13800000001", "138 0000 0001", "", "无"))
+        assertEquals("alice", identity.name)
+        assertEquals(setOf("13800000001"), identity.phones)
+
+        assertTrue(ContactIdentity("", emptySet()).isEmpty)
+        assertFalse(ContactIdentity("a", emptySet()).isEmpty)
+        assertFalse(ContactIdentity("", setOf("1")).isEmpty)
+    }
+
+    @Test
+    fun findMatchIndexPrefersPhoneOverNameMatch() {
+        val dedupe = ContactDeduplicator(
+            listOf(
+                ContactIdentity.of("b", emptyList()),
+                ContactIdentity.of("a", listOf("13800000001")),
+            ),
+        )
+        // 号码匹配（下标 1）优先于姓名匹配（下标 0）
+        assertEquals(1, dedupe.findMatchIndex(ContactIdentity.of(" b ", listOf("13800000001"))))
+        assertEquals(0, dedupe.findMatchIndex(ContactIdentity.of(" b ", emptyList())))
+    }
+
+    @Test
+    fun phoneOverlapMatchesAcrossMultipleNumbersAndFallsThroughToName() {
+        val dedupe = ContactDeduplicator(
+            listOf(
+                ContactIdentity.of("甲", listOf("111", "222")),
+                ContactIdentity.of("乙", emptyList()),
+                ContactIdentity.of("丙", listOf("333")),
+            ),
+        )
+        assertEquals(0, dedupe.findMatchIndex(ContactIdentity.of("未知", listOf("999", "222"))))
+        assertEquals(2, dedupe.findMatchIndex(ContactIdentity.of("未知2", listOf("333", "999"))))
+        assertEquals(1, dedupe.findMatchIndex(ContactIdentity.of("乙", listOf("888"))))
+        assertEquals(-1, dedupe.findMatchIndex(ContactIdentity.of("", listOf("999"))))
+    }
+
+    @Test
+    fun latinNamesMatchCaseInsensitivelyOnlyWhenRuleAllows() {
+        val dedupe = ContactDeduplicator(
+            listOf(
+                ContactIdentity.of("Alice Chen", listOf("13800000001")),
+                ContactIdentity.of("Bob  Lee", emptyList()),
+            ),
+        )
+        assertTrue(dedupe.isDuplicate(ContactIdentity("alicechen", emptySet())))
+        assertFalse(dedupe.isDuplicate(ContactIdentity("alicechen", setOf("13900000009"))))
+        assertFalse(dedupe.isDuplicate(ContactIdentity("ALICE CHEN", setOf("13900000009"))))
+        assertTrue(dedupe.isDuplicate(ContactIdentity.of("  BOB   lee ", listOf("13900000009"))))
+    }
+
+    @Test
+    fun rememberAndReplaceOverloadsKeepIndexMappingConsistent() {
+        val dedupe = ContactDeduplicator()
+        dedupe.remember(ContactIdentity.of("甲", listOf("111")))
+        dedupe.remember(ContactRecord("乙", phones = listOf(LabeledValue("222", "CELL"))))
+        assertEquals(0, dedupe.findMatchIndex(ContactIdentity.of("x", listOf("111"))))
+        assertEquals(1, dedupe.findMatchIndex(ContactIdentity.of("x", listOf("222"))))
+
+        dedupe.replace(0, ContactIdentity.of("甲新", listOf("333")))
+        assertEquals(0, dedupe.findMatchIndex(ContactIdentity.of("甲新", listOf("333"))))
+        assertEquals(-1, dedupe.findMatchIndex(ContactIdentity.of("未知", listOf("111"))))
+        assertEquals(1, dedupe.findMatchIndex(ContactIdentity.of("x", listOf("222"))))
+
+        dedupe.replace(1, ContactIdentity.of("", emptyList()))
+        dedupe.replace(-1, ContactIdentity.of("越界", listOf("999")))
+        dedupe.replace(2, ContactIdentity.of("越界", listOf("999")))
+        assertEquals(1, dedupe.findMatchIndex(ContactIdentity.of("乙", emptyList())))
+        assertEquals(-1, dedupe.findMatchIndex(ContactIdentity("", emptySet())))
+        assertTrue(dedupe.isDuplicate(ContactIdentity.of("甲新", listOf("333"))))
+        assertFalse(dedupe.isDuplicate(ContactIdentity("", emptySet())))
+    }
 }

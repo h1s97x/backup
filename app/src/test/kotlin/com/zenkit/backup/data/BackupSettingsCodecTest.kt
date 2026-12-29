@@ -4,6 +4,8 @@ import com.zenkit.backup.domain.BackupSettings
 import com.zenkit.backup.domain.ThemeMode
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class BackupSettingsCodecTest {
 
@@ -70,5 +72,77 @@ class BackupSettingsCodecTest {
         assertEquals(BackupSettings(), BackupSettingsCodec.decode("""{"version":99,"theme":"DARK"}"""))
         val parsed = BackupSettingsCodec.decode("""{"version":1,"theme":"UNKNOWN"}""")
         assertEquals(ThemeMode.SYSTEM, parsed.themeMode)
+    }
+
+    @Test
+    fun decodeDefaultsMissingFieldsAndCoercesBooleanAndVersionTypes() {
+        assertEquals(BackupSettings(), BackupSettingsCodec.decode(""))
+        assertEquals(BackupSettings(), BackupSettingsCodec.decode("   "))
+        assertEquals(BackupSettings(), BackupSettingsCodec.decode("[]"))
+        assertEquals(BackupSettings(), BackupSettingsCodec.decode("""{"version":1}"""))
+        assertEquals(BackupSettings(), BackupSettingsCodec.decode("""{"version":0,"theme":"DARK"}"""))
+        assertEquals(BackupSettings(), BackupSettingsCodec.decode("""{"theme":"DARK"}"""))
+
+        val mixed = BackupSettingsCodec.decode(
+            """{"version":1,"theme":123,"defaultSms":"false","defaultCallLogs":0,"defaultCalendar":"TRUE","dynamicColor":1}""",
+        )
+        assertEquals(ThemeMode.SYSTEM, mixed.themeMode)
+        assertFalse(mixed.defaultSms)
+        assertFalse(mixed.defaultCallLogs)
+        assertTrue(mixed.defaultCalendar)
+        assertTrue(mixed.dynamicColor)
+
+        val doubleVersion = BackupSettingsCodec.decode("""{"version":1.0,"theme":"LIGHT"}""")
+        assertEquals(ThemeMode.LIGHT, doubleVersion.themeMode)
+        val stringVersion = BackupSettingsCodec.decode("""{"version":"1","theme":"DARK"}""")
+        assertEquals(ThemeMode.DARK, stringVersion.themeMode)
+
+        val stringBools = BackupSettingsCodec.decode(
+            """{"version":1,"defaultSms":"yes","defaultCallLogs":"True","defaultCalendar":""}""",
+        )
+        assertFalse(stringBools.defaultSms)
+        assertTrue(stringBools.defaultCallLogs)
+        assertFalse(stringBools.defaultCalendar)
+    }
+
+    @Test
+    fun encodeRoundTripsEveryThemeAndFlagCombination() {
+        for (mode in ThemeMode.entries) {
+            val settings = BackupSettings(
+                themeMode = mode,
+                defaultSms = mode != ThemeMode.SYSTEM,
+                defaultCallLogs = mode == ThemeMode.DARK,
+                defaultCalendar = mode != ThemeMode.LIGHT,
+                dynamicColor = mode == ThemeMode.DARK,
+            )
+            val encoded = BackupSettingsCodec.encode(settings)
+            assertTrue(encoded.contains("\"version\":1"), encoded)
+            assertTrue(encoded.contains("\"theme\":\"${mode.name}\""), encoded)
+            assertEquals(settings, BackupSettingsCodec.decode(encoded))
+        }
+    }
+
+    @Test
+    fun preferencesStoreOverwritesSameKeyAndFallsBackWhenClearedOrCorrupt() {
+        val kv = FakeKeyValueStore()
+        val store = PreferencesSettingsStore(kv)
+        assertEquals("backup_settings_v1", PreferencesSettingsStore.KEY)
+        assertEquals(BackupSettings(), store.load())
+
+        val first = BackupSettings(themeMode = ThemeMode.LIGHT, defaultSms = false)
+        store.save(first)
+        assertEquals(1, kv.map.size)
+        assertEquals(first, store.load())
+        assertTrue(store.load().defaultCallLogs)
+
+        val second = BackupSettings(themeMode = ThemeMode.DARK, dynamicColor = true)
+        store.save(second)
+        assertEquals(1, kv.map.size)
+        assertEquals(second, store.load())
+
+        kv.map[PreferencesSettingsStore.KEY] = "not-json"
+        assertEquals(BackupSettings(), store.load())
+        kv.remove(PreferencesSettingsStore.KEY)
+        assertEquals(BackupSettings(), store.load())
     }
 }

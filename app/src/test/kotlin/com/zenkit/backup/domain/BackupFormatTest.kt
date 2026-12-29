@@ -103,7 +103,7 @@ class BackupFormatTest {
 
         val outcome = BackupFormat.inspect(built.bytes, "Backup_20260101_000000.zenkitbak")
         assertTrue(outcome is InspectOutcome.Success, "应校验通过：${(outcome as? InspectOutcome.Failure)?.message}")
-        val preview = (outcome as InspectOutcome.Success).preview
+        val preview = outcome.preview
         assertEquals("Backup_20260101_000000.zenkitbak", preview.fileName)
         assertEquals(createdAt, preview.createdAt)
         assertEquals(built.bytes.size.toLong(), preview.sizeBytes)
@@ -137,7 +137,7 @@ class BackupFormatTest {
         assertEquals(BackupCounts(contacts = 2), built.manifest.counts)
         val outcome = BackupFormat.inspect(built.bytes, "only-contacts.zenkitbak")
         assertTrue(outcome is InspectOutcome.Success)
-        val payload = (outcome as InspectOutcome.Success).preview.payload
+        val payload = outcome.preview.payload
         assertEquals(2, payload.contacts.size)
         assertTrue(payload.sms.isEmpty() && payload.callLogs.isEmpty() && payload.calendarEvents.isEmpty())
     }
@@ -368,5 +368,404 @@ class BackupFormatTest {
         assertNull(BackupFiles.normalizeBackupFileName("   "))
         assertNull(BackupFiles.normalizeBackupFileName("..."))
         assertEquals(80 + BackupFiles.EXTENSION.length, BackupFiles.normalizeBackupFileName("x".repeat(200))!!.length)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun filesOf(manifestMap: MutableMap<String, Any?>): MutableList<MutableMap<String, Any?>> =
+        manifestMap["files"] as MutableList<MutableMap<String, Any?>>
+
+    @Suppress("UNCHECKED_CAST")
+    private fun countsOf(manifestMap: MutableMap<String, Any?>): MutableMap<String, Any?> =
+        manifestMap["counts"] as MutableMap<String, Any?>
+
+    private fun mutateManifest(built: BuiltArchive, transform: (MutableMap<String, Any?>) -> Unit): ByteArray {
+        val entries = readZip(built.bytes)
+        val manifestMap = LinkedHashMap<String, Any?>(
+            MiniJson.parseObject(entries["manifest.json"]!!.toString(Charsets.UTF_8))!!,
+        )
+        transform(manifestMap)
+        entries["manifest.json"] = MiniJson.stringify(manifestMap, pretty = true).toByteArray(Charsets.UTF_8)
+        return writeZip(entries)
+    }
+
+    private fun resignManifestOnly(built: BuiltArchive, transform: (MutableMap<String, Any?>) -> Unit): ByteArray {
+        val entries = readZip(built.bytes)
+        val manifestMap = LinkedHashMap<String, Any?>(
+            MiniJson.parseObject(entries["manifest.json"]!!.toString(Charsets.UTF_8))!!,
+        )
+        transform(manifestMap)
+        val manifestBytes = MiniJson.stringify(manifestMap, pretty = true).toByteArray(Charsets.UTF_8)
+        entries["manifest.json"] = manifestBytes
+        val manifestHash = BackupFormat.sha256Hex(manifestBytes)
+        entries["checksums.sha256"] = entries["checksums.sha256"]!!.toString(Charsets.UTF_8).lines()
+            .filter { it.isNotBlank() }
+            .joinToString("\n") { line ->
+                if (line.endsWith("  manifest.json")) "$manifestHash  manifest.json" else line
+            }
+            .toByteArray(Charsets.UTF_8)
+        return writeZip(entries)
+    }
+
+    private fun replaceEntryAndResign(built: BuiltArchive, name: String, data: ByteArray): ByteArray {
+        val entries = readZip(built.bytes)
+        entries[name] = data
+        val manifestMap = LinkedHashMap<String, Any?>(
+            MiniJson.parseObject(entries["manifest.json"]!!.toString(Charsets.UTF_8))!!,
+        )
+        val files = filesOf(manifestMap)
+        val target = files.first { it["path"] == name }
+        target["bytes"] = data.size.toLong()
+        target["sha256"] = BackupFormat.sha256Hex(data)
+        val digestInput = files.joinToString("") { "${it["path"]}:${it["sha256"]}\n" }
+        manifestMap["payloadSha256"] = BackupFormat.sha256Hex(digestInput.toByteArray(Charsets.UTF_8))
+        val manifestBytes = MiniJson.stringify(manifestMap, pretty = true).toByteArray(Charsets.UTF_8)
+        entries["manifest.json"] = manifestBytes
+        val dataHash = BackupFormat.sha256Hex(data)
+        val manifestHash = BackupFormat.sha256Hex(manifestBytes)
+        entries["checksums.sha256"] = entries["checksums.sha256"]!!.toString(Charsets.UTF_8).lines()
+            .filter { it.isNotBlank() }
+            .joinToString("\n") { line ->
+                when {
+                    line.endsWith("  $name") -> "$dataHash  $name"
+                    line.endsWith("  manifest.json") -> "$manifestHash  manifest.json"
+                    else -> line
+                }
+            }
+            .toByteArray(Charsets.UTF_8)
+        return writeZip(entries)
+    }
+
+    private fun manifestJson(
+        format: String = BackupFormat.FORMAT,
+        createdAt: Long = this.createdAt,
+        payloadSha256: String = "a".repeat(64),
+        counts: Map<String, Any?>? = mapOf(
+            "contacts" to 1,
+            "sms" to 0,
+            "callLogs" to 0,
+            "calendarEvents" to 0,
+            "total" to 1,
+        ),
+        files: List<Map<String, Any?>>? = listOf(
+            mapOf(
+                "path" to "contacts.vcf",
+                "type" to "contacts",
+                "count" to 1,
+                "bytes" to 10,
+                "sha256" to "b".repeat(64),
+            ),
+        ),
+        device: Map<String, Any?>? = mapOf("manufacturer" to "Google", "model" to "x", "sdkInt" to 36),
+        includeFormatVersion: Boolean = true,
+    ): ByteArray {
+        val root = linkedMapOf<String, Any?>(
+            "format" to format,
+            "app" to BackupFormat.APP_ID,
+            "appVersion" to "0.1.0",
+            "createdAt" to createdAt,
+            "counts" to counts,
+            "files" to files,
+            "payloadSha256" to payloadSha256,
+        )
+        if (includeFormatVersion) root["formatVersion"] = 1
+        if (device != null) root["device"] = device
+        return MiniJson.stringify(root).toByteArray(Charsets.UTF_8)
+    }
+
+    @Test
+    fun parseManifestRejectsInvalidTopLevelFields() {
+        assertNull(BackupFormat.parseManifest("not json".toByteArray()))
+        assertNull(BackupFormat.parseManifest(ByteArray(BackupFormat.MAX_HISTORY_MANIFEST_BYTES + 1)))
+        assertNull(BackupFormat.parseManifest(manifestJson(format = " ")))
+        assertNull(BackupFormat.parseManifest(manifestJson(format = "")))
+        assertNull(BackupFormat.parseManifest(manifestJson(createdAt = 0L)))
+        assertNull(BackupFormat.parseManifest(manifestJson(createdAt = -5L)))
+        assertNull(BackupFormat.parseManifest(manifestJson(payloadSha256 = "abc")))
+        assertNull(BackupFormat.parseManifest(manifestJson(payloadSha256 = "g".repeat(64))))
+        assertNull(BackupFormat.parseManifest(manifestJson(counts = null)))
+    }
+
+    @Test
+    fun parseManifestRejectsInvalidFileEntries() {
+        val good = mapOf(
+            "path" to "contacts.vcf",
+            "type" to "contacts",
+            "count" to 1,
+            "bytes" to 10,
+            "sha256" to "b".repeat(64),
+        )
+        assertNull(BackupFormat.parseManifest(manifestJson(files = listOf(good + ("path" to "  ")))))
+        assertNull(BackupFormat.parseManifest(manifestJson(files = listOf(good + ("sha256" to "1234")))))
+        assertNull(BackupFormat.parseManifest(manifestJson(files = listOf(good + ("sha256" to "g".repeat(64))))))
+        assertNull(BackupFormat.parseManifest(manifestJson(files = listOf(good + ("count" to -1)))))
+        assertNull(BackupFormat.parseManifest(manifestJson(files = listOf(good + ("bytes" to -1)))))
+        assertNull(BackupFormat.parseManifest(manifestJson(files = listOf(good + ("type" to "unknown")))))
+        assertNull(BackupFormat.parseManifest(manifestJson(files = listOf(good - "count"))))
+        assertNull(BackupFormat.parseManifest(manifestJson(files = listOf(good - "bytes"))))
+    }
+
+    @Test
+    fun parseManifestNormalizesUppercaseHashesAndDefaultsOptionalFields() {
+        val raw = manifestJson(
+            payloadSha256 = "AB".repeat(32),
+            counts = emptyMap(),
+            files = listOf(
+                mapOf(
+                    "path" to "contacts.vcf",
+                    "type" to "contacts",
+                    "count" to 0,
+                    "bytes" to 0,
+                    "sha256" to "CD".repeat(32),
+                ),
+            ),
+            device = null,
+            includeFormatVersion = false,
+        )
+        val parsed = BackupFormat.parseManifest(raw)!!
+        assertEquals("ab".repeat(32), parsed.payloadSha256)
+        assertEquals("cd".repeat(32), parsed.files.single().sha256)
+        assertEquals(BackupCounts(), parsed.counts)
+        assertEquals(DeviceInfo(), parsed.device)
+        assertEquals(0, parsed.formatVersion)
+        assertEquals(BackupFormat.FORMAT, parsed.format)
+        assertEquals(BackupFormat.APP_ID, parsed.app)
+        assertEquals("0.1.0", parsed.appVersion)
+    }
+
+    @Test
+    fun inspectRejectsForeignFormatName() {
+        val built = build()
+        val entries = readZip(built.bytes)
+        entries["manifest.json"] = entries["manifest.json"]!!.toString(Charsets.UTF_8)
+            .replace("\"format\": \"zenkitbak\"", "\"format\": \"other\"")
+            .toByteArray(Charsets.UTF_8)
+        val outcome = BackupFormat.inspect(writeZip(entries), "foreign-format.zenkitbak")
+        assertTrue(outcome is InspectOutcome.Failure)
+        assertEquals("不是「备份换机」生成的 .zenkitbak 文件", outcome.message)
+    }
+
+    @Test
+    fun inspectRejectsSpecificFormatVersionMessages() {
+        val built = build()
+        val newerEntries = readZip(built.bytes)
+        newerEntries["manifest.json"] = newerEntries["manifest.json"]!!.toString(Charsets.UTF_8)
+            .replace("\"formatVersion\": 1", "\"formatVersion\": 3")
+            .toByteArray(Charsets.UTF_8)
+        val newer = BackupFormat.inspect(writeZip(newerEntries), "v3.zenkitbak")
+        assertTrue(newer is InspectOutcome.Failure)
+        assertEquals("备份文件版本较新（v3），请升级应用后再导入", newer.message)
+
+        val zeroEntries = readZip(built.bytes)
+        zeroEntries["manifest.json"] = zeroEntries["manifest.json"]!!.toString(Charsets.UTF_8)
+            .replace("\"formatVersion\": 1", "\"formatVersion\": 0")
+            .toByteArray(Charsets.UTF_8)
+        val older = BackupFormat.inspect(writeZip(zeroEntries), "v0.zenkitbak")
+        assertTrue(older is InspectOutcome.Failure)
+        assertEquals("不支持的备份格式版本：v0", older.message)
+    }
+
+    @Test
+    fun inspectRejectsTypePathMismatchAndDuplicateManifestFiles() {
+        val built = build()
+        val mismatch = mutateManifest(built) { m -> filesOf(m)[0]["path"] = "other.vcf" }
+        val r1 = BackupFormat.inspect(mismatch, "mismatch.zenkitbak")
+        assertTrue(r1 is InspectOutcome.Failure)
+        assertEquals("清单中的文件类型与路径不匹配：other.vcf", r1.message)
+
+        val dup = mutateManifest(built) { m -> filesOf(m).add(LinkedHashMap(filesOf(m)[0])) }
+        val r2 = BackupFormat.inspect(dup, "dup-files.zenkitbak")
+        assertTrue(r2 is InspectOutcome.Failure)
+        assertEquals("清单中存在重复文件：contacts.vcf", r2.message)
+    }
+
+    @Test
+    fun inspectRejectsManifestBytesAndShaMismatchesForPayloadFiles() {
+        val built = build()
+        val sizeBad = mutateManifest(built) { m -> filesOf(m)[0]["bytes"] = 1L }
+        val r1 = BackupFormat.inspect(sizeBad, "size.zenkitbak")
+        assertTrue(r1 is InspectOutcome.Failure)
+        assertEquals("数据文件大小与清单不一致：contacts.vcf", r1.message)
+
+        val shaBad = mutateManifest(built) { m -> filesOf(m)[0]["sha256"] = "0".repeat(64) }
+        val r2 = BackupFormat.inspect(shaBad, "sha.zenkitbak")
+        assertTrue(r2 is InspectOutcome.Failure)
+        assertEquals("数据文件校验失败（SHA-256 不一致）：contacts.vcf", r2.message)
+    }
+
+    @Test
+    fun inspectRejectsPayloadShaMismatch() {
+        val built = build()
+        val tampered = mutateManifest(built) { m -> m["payloadSha256"] = "0".repeat(64) }
+        val outcome = BackupFormat.inspect(tampered, "payload-sha.zenkitbak")
+        assertTrue(outcome is InspectOutcome.Failure)
+        assertEquals("清单校验值不一致（payloadSha256）", outcome.message)
+    }
+
+    @Test
+    fun inspectRejectsUndeclaredPayloadFileAndMissingContactsDeclaration() {
+        val onlyContacts = build(selection = BackupSelection(sms = false, callLogs = false, calendar = false))
+        val withExtra = readZip(onlyContacts.bytes)
+        withExtra["sms.json"] = "[]".toByteArray()
+        val r1 = BackupFormat.inspect(writeZip(withExtra), "undeclared-payload.zenkitbak")
+        assertTrue(r1 is InspectOutcome.Failure)
+        assertEquals("归档包含未在清单中声明的数据文件：sms.json", r1.message)
+
+        val noContacts = readZip(onlyContacts.bytes)
+        noContacts.remove("contacts.vcf")
+        val manifestMap = LinkedHashMap<String, Any?>(
+            MiniJson.parseObject(noContacts["manifest.json"]!!.toString(Charsets.UTF_8))!!,
+        )
+        filesOf(manifestMap).removeAll { it["path"] == "contacts.vcf" }
+        noContacts["manifest.json"] = MiniJson.stringify(manifestMap, pretty = true).toByteArray(Charsets.UTF_8)
+        val r2 = BackupFormat.inspect(writeZip(noContacts), "no-contacts.zenkitbak")
+        assertTrue(r2 is InspectOutcome.Failure)
+        assertEquals("备份清单缺少联系人数据文件", r2.message)
+    }
+
+    @Test
+    fun inspectRejectsMissingChecksumsEntryAndOrphanArchiveEntry() {
+        val built = build()
+        val entries = readZip(built.bytes)
+        val noChecksums = LinkedHashMap(entries)
+        noChecksums.remove("checksums.sha256")
+        val r1 = BackupFormat.inspect(writeZip(noChecksums), "no-checksums.zenkitbak")
+        assertTrue(r1 is InspectOutcome.Failure)
+        assertEquals("备份文件缺少 checksums.sha256 校验清单", r1.message)
+
+        val orphan = LinkedHashMap(entries)
+        orphan["extra.bin"] = "x".toByteArray()
+        val r2 = BackupFormat.inspect(writeZip(orphan), "orphan.zenkitbak")
+        assertTrue(r2 is InspectOutcome.Failure)
+        assertEquals("归档包含未在校验清单中声明的条目：extra.bin", r2.message)
+    }
+
+    @Test
+    fun inspectReportsDecodeFailuresForCorruptPayloads() {
+        val built = build()
+        val badCalls = replaceEntryAndResign(built, "call_logs.json", "{}".toByteArray())
+        val r1 = BackupFormat.inspect(badCalls, "bad-calls.zenkitbak")
+        assertTrue(r1 is InspectOutcome.Failure)
+        assertEquals("备份数据解析失败：通话记录数据不是数组", r1.message)
+
+        val badCalendar = replaceEntryAndResign(built, "calendar.json", "{}".toByteArray())
+        val r2 = BackupFormat.inspect(badCalendar, "bad-calendar.zenkitbak")
+        assertTrue(r2 is InspectOutcome.Failure)
+        assertEquals("备份数据解析失败：日历数据不是数组", r2.message)
+
+        val badSmsRow = replaceEntryAndResign(built, "sms.json", "[1]".toByteArray())
+        val r3 = BackupFormat.inspect(badSmsRow, "bad-sms.zenkitbak")
+        assertTrue(r3 is InspectOutcome.Failure)
+        assertEquals("备份数据解析失败：短信条目格式无效", r3.message)
+
+        val badCallRow = replaceEntryAndResign(built, "call_logs.json", "[1]".toByteArray())
+        val r4 = BackupFormat.inspect(badCallRow, "bad-call-row.zenkitbak")
+        assertTrue(r4 is InspectOutcome.Failure)
+        assertEquals("备份数据解析失败：通话记录条目格式无效", r4.message)
+
+        val badCalRow = replaceEntryAndResign(built, "calendar.json", "[1]".toByteArray())
+        val r5 = BackupFormat.inspect(badCalRow, "bad-cal-row.zenkitbak")
+        assertTrue(r5 is InspectOutcome.Failure)
+        assertEquals("备份数据解析失败：日历条目格式无效", r5.message)
+    }
+
+    @Test
+    fun inspectDetectsPerFileCountAndTotalCountsMismatch() {
+        val built = build()
+        val emptySms = replaceEntryAndResign(built, "sms.json", "[]".toByteArray())
+        val r1 = BackupFormat.inspect(emptySms, "count-mismatch.zenkitbak")
+        assertTrue(r1 is InspectOutcome.Failure)
+        assertEquals("清单条目数与实际数据不一致：sms.json", r1.message)
+
+        val wrongCounts = resignManifestOnly(built) { m -> countsOf(m)["contacts"] = 5 }
+        val r2 = BackupFormat.inspect(wrongCounts, "counts-mismatch.zenkitbak")
+        assertTrue(r2 is InspectOutcome.Failure)
+        assertEquals("清单统计数量与实际数据不一致", r2.message)
+    }
+
+    @Test
+    fun inspectRejectsOversizedEmptyAndNonZipWithClearMessages() {
+        val empty = BackupFormat.inspect(ByteArray(0), "e.zenkitbak")
+        assertTrue(empty is InspectOutcome.Failure)
+        assertEquals("备份文件为空", empty.message)
+
+        val huge = BackupFormat.inspect(ByteArray(BackupFormat.MAX_ARCHIVE_BYTES + 1), "big.zenkitbak")
+        assertTrue(huge is InspectOutcome.Failure)
+        assertEquals("备份文件超过 64 MB 上限，当前版本暂不支持", huge.message)
+
+        val notZip = BackupFormat.inspect("not a zip".toByteArray(), "x.zenkitbak")
+        assertTrue(notZip is InspectOutcome.Failure)
+        assertEquals("备份文件不是有效的 ZIP 归档", notZip.message)
+
+        val emptyZip = BackupFormat.inspect(writeZip(emptyMap()), "empty-zip.zenkitbak")
+        assertTrue(emptyZip is InspectOutcome.Failure)
+        assertEquals("备份文件不是有效的 ZIP 归档", emptyZip.message)
+
+        // 截断的 ZIP 归档在解压条目时出错，提示已损坏
+        val payload = ByteArray(4096) { (it * 37 % 251).toByte() }
+        val truncated = writeZip(mapOf("manifest.json" to payload)).let { it.copyOf(it.size / 2) }
+        val corrupt = BackupFormat.inspect(truncated, "corrupt.zenkitbak")
+        assertTrue(corrupt is InspectOutcome.Failure, corrupt.toString())
+        assertEquals("备份文件不是有效的 ZIP 归档或已损坏", corrupt.message)
+    }
+
+    @Test
+    fun extractManifestBytesSkipsDirectoriesAndReturnsNullWhenMissingOrOversized() {
+        assertNull(BackupFormat.extractManifestBytes(writeZip(emptyMap()).inputStream()))
+        assertNull(BackupFormat.extractManifestBytes(writeZip(mapOf("sms.json" to "[]".toByteArray())).inputStream()))
+        val oversized = writeZip(
+            mapOf(
+                "manifest.json" to ByteArray(BackupFormat.MAX_HISTORY_MANIFEST_BYTES + 16) { 'a'.code.toByte() },
+            ),
+        )
+        assertNull(BackupFormat.extractManifestBytes(oversized.inputStream()))
+
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            zip.putNextEntry(ZipEntry("dir/"))
+            zip.closeEntry()
+            zip.putNextEntry(ZipEntry("manifest.json"))
+            zip.write("{\"a\":1}".toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+        }
+        assertEquals(
+            "{\"a\":1}",
+            BackupFormat.extractManifestBytes(out.toByteArray().inputStream())!!.toString(Charsets.UTF_8),
+        )
+    }
+
+    @Test
+    fun selectedCountsPayloadDigestAndSha256AreConsistent() {
+        val payload = samplePayload()
+        assertEquals(
+            BackupCounts(2, 0, 0, 0),
+            BackupFormat.selectedCounts(payload, BackupSelection(sms = false, callLogs = false, calendar = false)),
+        )
+        assertEquals(
+            BackupCounts(2, 2, 0, 1),
+            BackupFormat.selectedCounts(payload, BackupSelection(callLogs = false)),
+        )
+        assertEquals(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            BackupFormat.sha256Hex("abc".toByteArray(Charsets.UTF_8)),
+        )
+        assertEquals(
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            BackupFormat.sha256Hex(ByteArray(0)),
+        )
+        assertEquals(BackupFormat.sha256Hex(ByteArray(0)), BackupFormat.payloadDigest(emptyList()))
+        val file = ManifestFile("sms.json", DataType.SMS, 1, 2, "a".repeat(64))
+        assertEquals(
+            BackupFormat.sha256Hex("sms.json:${"a".repeat(64)}\n".toByteArray(Charsets.UTF_8)),
+            BackupFormat.payloadDigest(listOf(file)),
+        )
+        assertEquals("contacts.vcf", BackupFormat.entryName(DataType.CONTACTS))
+        assertEquals("sms.json", BackupFormat.entryName(DataType.SMS))
+        assertEquals("call_logs.json", BackupFormat.entryName(DataType.CALL_LOGS))
+        assertEquals("calendar.json", BackupFormat.entryName(DataType.CALENDAR))
+        assertEquals(
+            listOf("contacts.vcf", "sms.json", "call_logs.json", "calendar.json"),
+            BackupFormat.payloadEntries.keys.toList(),
+        )
+        assertEquals(DataType.CALENDAR, BackupFormat.payloadEntries["calendar.json"])
     }
 }
