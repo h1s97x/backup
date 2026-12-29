@@ -261,7 +261,7 @@ class BackupFormatTest {
         // 新文件名与旧版 ZenKitBackup_*.zenkitbak 都视为备份文件，旧备份可继续读取
         assertTrue(BackupFiles.isBackupFileName(name))
         assertTrue(BackupFiles.isBackupFileName("ZenKitBackup_20261228_101010.zenkitbak"))
-        assertTrue(BackupFiles.isBackupFileName("UPPER.ZENKIBAK"))
+        assertTrue(BackupFiles.isBackupFileName("UPPER.ZENKITBAK"))
         assertTrue(!BackupFiles.isBackupFileName(".hidden.zenkitbak"))
         assertTrue(!BackupFiles.isBackupFileName("notes.txt"))
     }
@@ -270,7 +270,7 @@ class BackupFormatTest {
     fun normalizeRenameInputSanitizesAndAppendsExtension() {
         assertEquals("周末备份.zenkitbak", BackupFiles.normalizeBackupFileName(" 周末备份 "))
         assertEquals("已有后缀.zenkitbak", BackupFiles.normalizeBackupFileName("已有后缀.zenkitbak"))
-        assertEquals("已有后缀.zenkitbak", BackupFiles.normalizeBackupFileName("已有后缀.ZENKIBAK"))
+        assertEquals("已有后缀.zenkitbak", BackupFiles.normalizeBackupFileName("已有后缀.ZENKITBAK"))
         assertEquals("a_b.zenkitbak", BackupFiles.normalizeBackupFileName("a/b"))
         assertEquals("a_b.zenkitbak", BackupFiles.normalizeBackupFileName("a\\b"))
         assertNull(BackupFiles.normalizeBackupFileName(""))
