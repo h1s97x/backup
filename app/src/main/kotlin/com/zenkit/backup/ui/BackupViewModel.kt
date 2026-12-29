@@ -1,12 +1,15 @@
 package com.zenkit.backup.ui
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.zenkit.backup.domain.BackupFiles
 import com.zenkit.backup.domain.BackupGateway
+import com.zenkit.backup.domain.BackupSelection
 import com.zenkit.backup.domain.BackupSettings
 import com.zenkit.backup.domain.DataType
 import com.zenkit.backup.domain.ExportResult
@@ -30,6 +33,7 @@ class BackupViewModel(
     private val gateway: BackupGateway,
     private val settingsStore: SettingsStore,
     scope: CoroutineScope? = null,
+    private val savedState: SavedStateHandle = SavedStateHandle(),
 ) : ViewModel() {
 
     private val workScope: CoroutineScope = scope ?: viewModelScope
@@ -44,15 +48,78 @@ class BackupViewModel(
 
     init {
         refreshHistory()
+        restoreInspectedBackup()
     }
 
     private fun initialState(): BackupUiState {
         val settings = settingsStore.load()
+        val defaults = settings.defaultSelection()
+        val selection = BackupSelection(
+            sms = savedState.get<Boolean>(KEY_SELECTION_SMS) ?: defaults.sms,
+            callLogs = savedState.get<Boolean>(KEY_SELECTION_CALL_LOGS) ?: defaults.callLogs,
+            calendar = savedState.get<Boolean>(KEY_SELECTION_CALENDAR) ?: defaults.calendar,
+        )
+        val strategy = savedState.get<String>(KEY_RESTORE_STRATEGY)
+            ?.let { name -> RestoreStrategy.entries.firstOrNull { it.name == name } }
+            ?: RestoreStrategy.SKIP_EXISTING
+        val inspectedId = savedState.get<String>(KEY_INSPECTED_BACKUP_ID)
         return BackupUiState(
             settings = settings,
-            selection = settings.defaultSelection(),
+            selection = selection,
             permissions = readPermissions(),
+            restoreStrategy = strategy,
+            restoreSummary = if (inspectedId.isNullOrBlank()) null else readPersistedSummary(),
         )
+    }
+
+    private fun persistSelection(selection: BackupSelection) {
+        savedState[KEY_SELECTION_SMS] = selection.sms
+        savedState[KEY_SELECTION_CALL_LOGS] = selection.callLogs
+        savedState[KEY_SELECTION_CALENDAR] = selection.calendar
+    }
+
+    private fun persistSummary(summary: RestoreSummary?) {
+        if (summary == null) {
+            savedState.remove<Boolean>(KEY_SUMMARY_PRESENT)
+            savedState.remove<Int>(KEY_SUMMARY_TOTAL)
+            savedState.remove<Int>(KEY_SUMMARY_SUCCEEDED)
+            savedState.remove<Int>(KEY_SUMMARY_FAILED)
+            savedState.remove<Int>(KEY_SUMMARY_SKIPPED)
+            savedState.remove<Int>(KEY_SUMMARY_UPDATED)
+            savedState.remove<Boolean>(KEY_SUMMARY_CANCELLED)
+            savedState.remove<ArrayList<String>>(KEY_SUMMARY_FAILURES)
+            return
+        }
+        savedState[KEY_SUMMARY_PRESENT] = true
+        savedState[KEY_SUMMARY_TOTAL] = summary.total
+        savedState[KEY_SUMMARY_SUCCEEDED] = summary.succeeded
+        savedState[KEY_SUMMARY_FAILED] = summary.failed
+        savedState[KEY_SUMMARY_SKIPPED] = summary.skipped
+        savedState[KEY_SUMMARY_UPDATED] = summary.updated
+        savedState[KEY_SUMMARY_CANCELLED] = summary.cancelled
+        savedState[KEY_SUMMARY_FAILURES] = ArrayList(summary.failures)
+    }
+
+    private fun readPersistedSummary(): RestoreSummary? {
+        if (savedState.get<Boolean>(KEY_SUMMARY_PRESENT) != true) return null
+        val failures: List<String> = savedState.get<ArrayList<String>>(KEY_SUMMARY_FAILURES)?.toList() ?: emptyList()
+        return RestoreSummary(
+            total = savedState.get<Int>(KEY_SUMMARY_TOTAL) ?: 0,
+            succeeded = savedState.get<Int>(KEY_SUMMARY_SUCCEEDED) ?: 0,
+            failed = savedState.get<Int>(KEY_SUMMARY_FAILED) ?: 0,
+            failures = failures,
+            skipped = savedState.get<Int>(KEY_SUMMARY_SKIPPED) ?: 0,
+            updated = savedState.get<Int>(KEY_SUMMARY_UPDATED) ?: 0,
+            cancelled = savedState.get<Boolean>(KEY_SUMMARY_CANCELLED) ?: false,
+        )
+    }
+
+    /** 进程被回收重建后恢复上次校验过的备份预览与恢复汇总（重新校验文件内容）。 */
+    private fun restoreInspectedBackup() {
+        val id = savedState.get<String>(KEY_INSPECTED_BACKUP_ID)
+        if (!id.isNullOrBlank()) {
+            beginInspect(id, preserveSummary = true)
+        }
     }
 
     private fun readPermissions(): Map<DataType, Boolean> =
@@ -68,7 +135,9 @@ class BackupViewModel(
 
     fun toggleType(type: DataType, enabled: Boolean) {
         if (type == DataType.CONTACTS) return
-        _state.update { it.copy(selection = it.selection.with(type, enabled)) }
+        val updated = _state.value.selection.with(type, enabled)
+        persistSelection(updated)
+        _state.update { it.copy(selection = updated) }
     }
 
     fun setThemeMode(mode: ThemeMode) {
@@ -82,8 +151,9 @@ class BackupViewModel(
 
     fun setDefaultExport(type: DataType, enabled: Boolean) {
         if (type == DataType.CONTACTS) return
+        val updatedSelection = _state.value.selection.with(type, enabled)
+        persistSelection(updatedSelection)
         updateSettings { settings ->
-            _state.update { state -> state.copy(selection = state.selection.with(type, enabled)) }
             when (type) {
                 DataType.SMS -> settings.copy(defaultSms = enabled)
                 DataType.CALL_LOGS -> settings.copy(defaultCallLogs = enabled)
@@ -91,6 +161,7 @@ class BackupViewModel(
                 DataType.CONTACTS -> settings
             }
         }
+        _state.update { it.copy(selection = updatedSelection) }
     }
 
     private fun updateSettings(transform: (BackupSettings) -> BackupSettings) {
@@ -201,16 +272,25 @@ class BackupViewModel(
             postMessage(RESTORE_IN_PROGRESS_MESSAGE)
             return
         }
+        beginInspect(id, preserveSummary = false)
+    }
+
+    private fun beginInspect(id: String, preserveSummary: Boolean) {
         val requestId = inspectRequestId.incrementAndGet()
+        if (!preserveSummary) {
+            // 重新选择备份：恢复策略回到默认，旧的恢复汇总作废
+            savedState.remove<String>(KEY_RESTORE_STRATEGY)
+            persistSummary(null)
+        }
         _state.update {
             it.copy(
                 inspecting = true,
                 importPreview = null,
                 importError = null,
-                restoreSummary = null,
+                restoreSummary = if (preserveSummary) it.restoreSummary else null,
                 restoreProgress = null,
                 restoreCancelRequested = false,
-                restoreStrategy = RestoreStrategy.SKIP_EXISTING,
+                restoreStrategy = if (preserveSummary) it.restoreStrategy else RestoreStrategy.SKIP_EXISTING,
             )
         }
         cancelRestoreRequested = false
@@ -221,10 +301,26 @@ class BackupViewModel(
                 InspectResult.Failure("无法读取备份文件：${e.message ?: "未知错误"}")
             }
             if (requestId != inspectRequestId.get()) return@launch
-            _state.update { state ->
-                when (result) {
-                    is InspectResult.Success -> state.copy(inspecting = false, importPreview = result.preview, importError = null)
-                    is InspectResult.Failure -> state.copy(inspecting = false, importPreview = null, importError = result.message)
+            when (result) {
+                is InspectResult.Success -> {
+                    savedState[KEY_INSPECTED_BACKUP_ID] = id
+                    _state.update { state ->
+                        state.copy(inspecting = false, importPreview = result.preview, importError = null)
+                    }
+                }
+                is InspectResult.Failure -> {
+                    savedState.remove<String>(KEY_INSPECTED_BACKUP_ID)
+                    savedState.remove<String>(KEY_RESTORE_STRATEGY)
+                    persistSummary(null)
+                    _state.update { state ->
+                        state.copy(
+                            inspecting = false,
+                            importPreview = null,
+                            importError = result.message,
+                            restoreSummary = null,
+                            restoreStrategy = RestoreStrategy.SKIP_EXISTING,
+                        )
+                    }
                 }
             }
         }
@@ -238,6 +334,9 @@ class BackupViewModel(
         }
         inspectRequestId.incrementAndGet()
         cancelRestoreRequested = false
+        savedState.remove<String>(KEY_INSPECTED_BACKUP_ID)
+        savedState.remove<String>(KEY_RESTORE_STRATEGY)
+        persistSummary(null)
         _state.update {
             it.copy(
                 inspecting = false,
@@ -255,6 +354,7 @@ class BackupViewModel(
     /** 切换已存在联系人的处理方式：跳过或覆盖更新；恢复进行中不允许切换。 */
     fun setRestoreStrategy(strategy: RestoreStrategy) {
         if (_state.value.restoring) return
+        savedState[KEY_RESTORE_STRATEGY] = strategy.name
         _state.update { it.copy(restoreStrategy = strategy) }
     }
 
@@ -278,6 +378,7 @@ class BackupViewModel(
         }
         cancelRestoreRequested = false
         val total = preview.payload.contacts.size
+        persistSummary(null)
         _state.update {
             it.copy(
                 restoring = true,
@@ -307,6 +408,7 @@ class BackupViewModel(
                 )
             }
             cancelRestoreRequested = false
+            persistSummary(summary)
             _state.update {
                 it.copy(
                     restoring = false,
@@ -400,10 +502,25 @@ class BackupViewModel(
 
     companion object {
         private const val RESTORE_IN_PROGRESS_MESSAGE = "正在恢复联系人，请稍候或先取消恢复"
+        private const val KEY_SELECTION_SMS = "selection_sms"
+        private const val KEY_SELECTION_CALL_LOGS = "selection_call_logs"
+        private const val KEY_SELECTION_CALENDAR = "selection_calendar"
+        private const val KEY_RESTORE_STRATEGY = "restore_strategy"
+        private const val KEY_INSPECTED_BACKUP_ID = "inspected_backup_id"
+        private const val KEY_SUMMARY_PRESENT = "restore_summary_present"
+        private const val KEY_SUMMARY_TOTAL = "restore_summary_total"
+        private const val KEY_SUMMARY_SUCCEEDED = "restore_summary_succeeded"
+        private const val KEY_SUMMARY_FAILED = "restore_summary_failed"
+        private const val KEY_SUMMARY_SKIPPED = "restore_summary_skipped"
+        private const val KEY_SUMMARY_UPDATED = "restore_summary_updated"
+        private const val KEY_SUMMARY_CANCELLED = "restore_summary_cancelled"
+        private const val KEY_SUMMARY_FAILURES = "restore_summary_failures"
 
         fun factory(gateway: BackupGateway, settingsStore: SettingsStore): ViewModelProvider.Factory =
             viewModelFactory {
-                initializer { BackupViewModel(gateway, settingsStore) }
+                initializer {
+                    BackupViewModel(gateway, settingsStore, savedState = createSavedStateHandle())
+                }
             }
     }
 }

@@ -1,5 +1,6 @@
 package com.zenkit.backup.ui
 
+import androidx.lifecycle.SavedStateHandle
 import com.zenkit.backup.domain.BackupCounts
 import com.zenkit.backup.domain.BackupGateway
 import com.zenkit.backup.domain.BackupManifest
@@ -40,6 +41,7 @@ class BackupViewModelTest {
         var exportImpl: (suspend (BackupSelection, (ExportStage) -> Unit) -> ExportResult)? = null
         var history: List<HistoryEntry> = emptyList()
         var listHistoryImpl: (suspend () -> List<HistoryEntry>)? = null
+        val inspectCalls = mutableListOf<String>()
         var inspectResult: InspectResult = InspectResult.Failure("找不到备份文件")
         var inspectImpl: (suspend (String) -> InspectResult)? = null
         val restoreCalls = mutableListOf<BackupPayload>()
@@ -74,7 +76,10 @@ class BackupViewModelTest {
 
         override suspend fun listHistory(): List<HistoryEntry> = listHistoryImpl?.invoke() ?: history
 
-        override suspend fun inspect(id: String): InspectResult = inspectImpl?.invoke(id) ?: inspectResult
+        override suspend fun inspect(id: String): InspectResult {
+            inspectCalls.add(id)
+            return inspectImpl?.invoke(id) ?: inspectResult
+        }
 
         override suspend fun restoreContacts(
             payload: BackupPayload,
@@ -116,7 +121,8 @@ class BackupViewModelTest {
     private fun viewModel(
         gateway: FakeGateway = FakeGateway(),
         settingsStore: FakeSettingsStore = FakeSettingsStore(),
-    ) = BackupViewModel(gateway, settingsStore, CoroutineScope(Dispatchers.Unconfined))
+        savedState: SavedStateHandle = SavedStateHandle(),
+    ) = BackupViewModel(gateway, settingsStore, CoroutineScope(Dispatchers.Unconfined), savedState)
 
     private fun preview(contacts: List<ContactRecord>): ImportPreview {
         val payload = BackupPayload(contacts = contacts)
@@ -675,5 +681,202 @@ class BackupViewModelTest {
             ),
         )
         assertEquals("恢复完成：新增 0 条", vm.formatRestoreMessage(RestoreSummary(total = 0, succeeded = 0, failed = 0)))
+    }
+
+    @Test
+    fun restoresSelectionStrategyPreviewAndSummaryAfterRecreate() {
+        val handle = SavedStateHandle()
+        val preview = preview(listOf(ContactRecord("甲"), ContactRecord("乙")))
+        val summary = RestoreSummary(
+            total = 2,
+            succeeded = 1,
+            failed = 1,
+            failures = listOf("乙: 写入失败"),
+            updated = 1,
+        )
+        val gateway = FakeGateway().apply {
+            granted.add(DataType.CONTACTS)
+            inspectResult = InspectResult.Success(preview)
+            restoreResult = summary
+        }
+        val first = viewModel(gateway = gateway, savedState = handle)
+        first.toggleType(DataType.SMS, false)
+        first.onResume()
+        first.inspectBackup("content://demo")
+        first.setRestoreStrategy(RestoreStrategy.OVERWRITE_EXISTING)
+        assertTrue(first.restoreContacts())
+        assertEquals(summary, first.state.value.restoreSummary)
+
+        // 模拟进程被回收后重建：同一 SavedStateHandle 重新创建 ViewModel
+        val gateway2 = FakeGateway().apply {
+            granted.add(DataType.CONTACTS)
+            inspectResult = InspectResult.Success(preview)
+        }
+        val second = viewModel(gateway = gateway2, savedState = handle)
+        assertEquals(listOf("content://demo"), gateway2.inspectCalls)
+        val state = second.state.value
+        assertFalse(state.inspecting)
+        assertEquals(preview, state.importPreview)
+        assertNull(state.importError)
+        assertEquals(BackupSelection(sms = false), state.selection)
+        assertEquals(RestoreStrategy.OVERWRITE_EXISTING, state.restoreStrategy)
+        assertEquals(summary, state.restoreSummary)
+    }
+
+    @Test
+    fun clearImportClearsPersistedBackupStrategyAndSummaryButKeepsSelection() {
+        val handle = SavedStateHandle()
+        val gateway = FakeGateway().apply {
+            granted.add(DataType.CONTACTS)
+            inspectResult = InspectResult.Success(preview(listOf(ContactRecord("甲"))))
+        }
+        val first = viewModel(gateway = gateway, savedState = handle)
+        first.toggleType(DataType.CALENDAR, false)
+        first.onResume()
+        first.inspectBackup("content://demo")
+        first.setRestoreStrategy(RestoreStrategy.OVERWRITE_EXISTING)
+        first.restoreContacts()
+        first.clearImport()
+
+        val gateway2 = FakeGateway()
+        val second = viewModel(gateway = gateway2, savedState = handle)
+        assertTrue(gateway2.inspectCalls.isEmpty())
+        val state = second.state.value
+        assertNull(state.importPreview)
+        assertNull(state.restoreSummary)
+        assertNull(state.importError)
+        assertEquals(RestoreStrategy.SKIP_EXISTING, state.restoreStrategy)
+        assertEquals(BackupSelection(sms = true, callLogs = true, calendar = false), state.selection)
+    }
+
+    @Test
+    fun recreateWithMissingBackupClearsPersistedPreviewAndSummary() {
+        val handle = SavedStateHandle()
+        val gateway = FakeGateway().apply {
+            granted.add(DataType.CONTACTS)
+            inspectResult = InspectResult.Success(preview(listOf(ContactRecord("甲"))))
+        }
+        val first = viewModel(gateway = gateway, savedState = handle)
+        first.onResume()
+        first.inspectBackup("content://demo")
+        first.setRestoreStrategy(RestoreStrategy.OVERWRITE_EXISTING)
+        first.restoreContacts()
+
+        // 重建时备份文件已被删除：校验失败并丢弃已保存的预览与汇总
+        val gateway2 = FakeGateway().apply {
+            inspectResult = InspectResult.Failure("找不到备份文件")
+        }
+        val second = viewModel(gateway = gateway2, savedState = handle)
+        assertEquals(listOf("content://demo"), gateway2.inspectCalls)
+        val state = second.state.value
+        assertNull(state.importPreview)
+        assertEquals("找不到备份文件", state.importError)
+        assertNull(state.restoreSummary)
+        assertEquals(RestoreStrategy.SKIP_EXISTING, state.restoreStrategy)
+
+        // 校验失败后不再保留备份 id，再次重建不会重复校验
+        val gateway3 = FakeGateway()
+        val third = viewModel(gateway = gateway3, savedState = handle)
+        assertTrue(gateway3.inspectCalls.isEmpty())
+        assertNull(third.state.value.importPreview)
+        assertNull(third.state.value.importError)
+        assertNull(third.state.value.restoreSummary)
+    }
+
+    @Test
+    fun inspectFailureAndNewInspectClearPersistedState() {
+        val handle = SavedStateHandle()
+        val gateway = FakeGateway().apply {
+            granted.add(DataType.CONTACTS)
+            inspectResult = InspectResult.Success(preview(listOf(ContactRecord("甲"))))
+            restoreResult = RestoreSummary(1, 1, 0, listOf("x"))
+        }
+        val vm = viewModel(gateway = gateway, savedState = handle)
+        vm.onResume()
+        vm.inspectBackup("content://demo")
+        vm.setRestoreStrategy(RestoreStrategy.OVERWRITE_EXISTING)
+        vm.restoreContacts()
+        assertEquals(true, handle.get<Boolean>("restore_summary_present"))
+
+        // 主动选择新文件时清空旧的恢复汇总与策略
+        gateway.inspectResult = InspectResult.Success(preview(listOf(ContactRecord("乙"))))
+        vm.inspectBackup("content://next")
+        assertNull(vm.state.value.restoreSummary)
+        assertEquals(RestoreStrategy.SKIP_EXISTING, vm.state.value.restoreStrategy)
+        assertNull(handle.get<Boolean>("restore_summary_present"))
+        assertEquals("content://next", handle.get<String>("inspected_backup_id"))
+
+        // 校验失败：备份 id、汇总与策略一并清除，重建后保持空态
+        gateway.inspectResult = InspectResult.Failure("无法读取")
+        vm.inspectBackup("content://broken")
+        assertNull(handle.get<String>("inspected_backup_id"))
+        assertNull(handle.get<String>("restore_strategy"))
+        assertNull(handle.get<Boolean>("restore_summary_present"))
+        assertNull(vm.state.value.restoreSummary)
+        val rebuilt = viewModel(gateway = gateway, savedState = handle)
+        assertNull(rebuilt.state.value.importPreview)
+        assertNull(rebuilt.state.value.importError)
+        assertEquals(RestoreStrategy.SKIP_EXISTING, rebuilt.state.value.restoreStrategy)
+    }
+
+    @Test
+    fun restoreClearsPersistedSummaryUntilCompletion() {
+        val handle = SavedStateHandle()
+        val pending = CompletableDeferred<RestoreSummary>()
+        val gateway = FakeGateway().apply {
+            granted.add(DataType.CONTACTS)
+            inspectResult = InspectResult.Success(preview(listOf(ContactRecord("甲"))))
+            restoreResult = RestoreSummary(1, 1, 0, listOf("旧失败"))
+        }
+        val vm = viewModel(gateway = gateway, savedState = handle)
+        vm.onResume()
+        vm.inspectBackup("content://demo")
+        vm.restoreContacts()
+        assertEquals(true, handle.get<Boolean>("restore_summary_present"))
+
+        gateway.restoreImpl = { _, _, _, _ -> pending.await() }
+        assertTrue(vm.restoreContacts())
+        // 恢复进行中：先清掉旧的持久化汇总，完成后写入新的汇总
+        assertNull(handle.get<Boolean>("restore_summary_present"))
+        assertNull(vm.state.value.restoreSummary)
+        val completed = RestoreSummary(
+            total = 2,
+            succeeded = 1,
+            failed = 1,
+            failures = listOf("新失败"),
+            updated = 1,
+            cancelled = true,
+        )
+        pending.complete(completed)
+        assertEquals(true, handle.get<Boolean>("restore_summary_present"))
+        assertEquals(2, handle.get<Int>("restore_summary_total"))
+        assertEquals(1, handle.get<Int>("restore_summary_updated"))
+        assertEquals(true, handle.get<Boolean>("restore_summary_cancelled"))
+        assertEquals(arrayListOf("新失败"), handle.get<ArrayList<String>>("restore_summary_failures"))
+        assertEquals(completed, vm.state.value.restoreSummary)
+    }
+
+    @Test
+    fun savedStateFallsBackForUnknownStrategyAndMissingFields() {
+        val handle = SavedStateHandle(
+            mapOf(
+                "restore_strategy" to "UNKNOWN",
+                "selection_sms" to false,
+                "inspected_backup_id" to null,
+                "restore_summary_present" to true,
+                "restore_summary_total" to 9,
+                "restore_summary_failures" to arrayListOf("a", "b"),
+            ),
+        )
+        val gateway = FakeGateway()
+        val settings = BackupSettings(defaultSms = true, defaultCallLogs = false, defaultCalendar = true)
+        val vm = viewModel(gateway = gateway, settingsStore = FakeSettingsStore(settings), savedState = handle)
+        val state = vm.state.value
+        assertEquals(BackupSelection(sms = false, callLogs = false, calendar = true), state.selection)
+        assertEquals(RestoreStrategy.SKIP_EXISTING, state.restoreStrategy)
+        assertNull(state.restoreSummary)
+        assertTrue(gateway.inspectCalls.isEmpty())
+        assertNull(state.importPreview)
+        assertNull(state.importError)
     }
 }
