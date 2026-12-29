@@ -400,7 +400,7 @@ object BackupFormat {
         }
         val checksumsBytes = entries[CHECKSUMS_ENTRY]
             ?: return InspectOutcome.Failure("备份文件缺少 checksums.sha256 校验清单")
-        val checksumError = verifyChecksums(checksumsBytes.toString(Charsets.UTF_8), entries)
+        val checksumError = verifyChecksums(checksumsBytes.toString(Charsets.UTF_8), entries, manifest, manifestBytes)
         if (checksumError != null) return InspectOutcome.Failure(checksumError)
         val payload = try {
             decodePayload(manifest, entries)
@@ -444,7 +444,18 @@ object BackupFormat {
         return BackupPayload(contacts = contacts, sms = sms, callLogs = callLogs, calendarEvents = calendar)
     }
 
-    private fun verifyChecksums(text: String, entries: Map<String, ByteArray>): String? {
+    /**
+     * 独立交叉校验 checksums.sha256 与 manifest.json：
+     * 1) 校验清单所列路径必须恰好是 manifest.json 与清单声明的数据文件；
+     * 2) 清单中每个文件的 SHA-256 必须与 checksums.sha256 及实际内容一致，manifest.json 本身亦然；
+     * 3) 归档内除 checksums.sha256 外的每个条目都必须出现在校验清单中。
+     */
+    private fun verifyChecksums(
+        text: String,
+        entries: Map<String, ByteArray>,
+        manifest: BackupManifest,
+        manifestBytes: ByteArray,
+    ): String? {
         val pattern = Regex("^([0-9a-fA-F]{64})\\s+\\*?(.+)$")
         val listed = LinkedHashMap<String, String>()
         for (rawLine in text.lines()) {
@@ -457,15 +468,32 @@ object BackupFormat {
                 return "checksums.sha256 存在无效或重复条目"
             }
         }
-        // checksums.sha256 无法包含自身校验值，因此只对照其余条目。
-        val targetEntries = entries.filterKeys { it != CHECKSUMS_ENTRY }
-        if (listed.size != targetEntries.size) {
-            return "checksums.sha256 与归档条目数量不一致"
+        // checksums.sha256 无法包含自身校验值，因此期望集合为 manifest.json 与清单声明的数据文件。
+        val expectedPaths = LinkedHashSet<String>()
+        expectedPaths.add(MANIFEST_ENTRY)
+        for (file in manifest.files) expectedPaths.add(file.path)
+        for (path in listed.keys) {
+            if (path !in expectedPaths) return "checksums.sha256 包含清单未声明的条目：$path"
         }
-        for ((path, data) in targetEntries) {
-            val expected = listed[path] ?: return "checksums.sha256 缺少条目：$path"
-            if (sha256Hex(data) != expected) {
-                return "文件校验失败（SHA-256 不一致）：$path"
+        for (path in expectedPaths) {
+            if (path !in listed) return "checksums.sha256 缺少清单声明的条目：$path"
+        }
+        if (listed[MANIFEST_ENTRY] != sha256Hex(manifestBytes)) {
+            return "清单校验失败（SHA-256 不一致）：manifest.json"
+        }
+        for (file in manifest.files) {
+            val listedHash = listed[file.path] ?: return "checksums.sha256 缺少条目：${file.path}"
+            if (listedHash != file.sha256) {
+                return "checksums.sha256 与清单中的文件校验值不一致：${file.path}"
+            }
+            val data = entries[file.path] ?: return "checksums.sha256 对应的归档条目缺失：${file.path}"
+            if (sha256Hex(data) != listedHash) {
+                return "文件校验失败（SHA-256 不一致）：${file.path}"
+            }
+        }
+        for (path in entries.keys) {
+            if (path != CHECKSUMS_ENTRY && path !in listed) {
+                return "归档包含未在校验清单中声明的条目：$path"
             }
         }
         return null

@@ -221,6 +221,97 @@ class BackupFormatTest {
         assertTrue(outcome is InspectOutcome.Failure)
     }
 
+    private fun modifyChecksums(entries: MutableMap<String, ByteArray>, transform: (List<String>) -> List<String>) {
+        val lines = entries["checksums.sha256"]!!.toString(Charsets.UTF_8).lines().filter { it.isNotBlank() }
+        entries["checksums.sha256"] = transform(lines).joinToString("\n").toByteArray(Charsets.UTF_8)
+    }
+
+    @Test
+    fun checksumsAndManifestAreCrossChecked() {
+        val built = build()
+
+        // 校验清单出现清单未声明的路径（即使该条目确实在归档里且哈希正确）
+        val withExtra = readZip(built.bytes)
+        withExtra["extra.bin"] = "x".toByteArray()
+        modifyChecksums(withExtra) { lines -> lines + "${BackupFormat.sha256Hex("x".toByteArray())}  extra.bin" }
+        val r1 = BackupFormat.inspect(writeZip(withExtra), "extra-listed.zenkitbak")
+        assertTrue(r1 is InspectOutcome.Failure && r1.message.contains("未声明"), r1.toString())
+
+        // 清单声明的数据文件缺少校验行
+        val missingLine = readZip(built.bytes)
+        modifyChecksums(missingLine) { lines -> lines.filterNot { it.endsWith("  sms.json") } }
+        val r2 = BackupFormat.inspect(writeZip(missingLine), "missing-line.zenkitbak")
+        assertTrue(r2 is InspectOutcome.Failure && r2.message.contains("缺少清单声明"), r2.toString())
+
+        // 交换两个数据文件的校验值：checksums 与 manifest 不一致
+        val swapped = readZip(built.bytes)
+        modifyChecksums(swapped) { lines ->
+            val smsHash = lines.first { it.endsWith("  sms.json") }.substringBefore("  ")
+            val callHash = lines.first { it.endsWith("  call_logs.json") }.substringBefore("  ")
+            lines.map { line ->
+                when {
+                    line.endsWith("  sms.json") -> "$callHash  sms.json"
+                    line.endsWith("  call_logs.json") -> "$smsHash  call_logs.json"
+                    else -> line
+                }
+            }
+        }
+        val r3 = BackupFormat.inspect(writeZip(swapped), "swapped.zenkitbak")
+        assertTrue(r3 is InspectOutcome.Failure && r3.message.contains("不一致"), r3.toString())
+
+        // manifest.json 自身的校验值被篡改
+        val badManifestHash = readZip(built.bytes)
+        modifyChecksums(badManifestHash) { lines ->
+            lines.map { line ->
+                if (line.endsWith("  manifest.json")) "${"0".repeat(64)}  manifest.json" else line
+            }
+        }
+        val r4 = BackupFormat.inspect(writeZip(badManifestHash), "bad-manifest-hash.zenkitbak")
+        assertTrue(r4 is InspectOutcome.Failure && r4.message.contains("清单校验失败"), r4.toString())
+    }
+
+    @Test
+    fun checksumsFormatVariantsAreAcceptedAndMalformedLinesRejected() {
+        val built = build()
+        // CRLF 换行、大写十六进制、GNU 二进制标记 * 均应被接受
+        val variants = readZip(built.bytes)
+        val text = variants["checksums.sha256"]!!.toString(Charsets.UTF_8)
+        variants["checksums.sha256"] = text.lines().filter { it.isNotBlank() }.joinToString("\r\n") { line ->
+            val hash = line.substringBefore("  ")
+            val path = line.substringAfter("  ")
+            "${hash.uppercase()} *$path"
+        }.toByteArray(Charsets.UTF_8)
+        val ok = BackupFormat.inspect(writeZip(variants), "crlf-upper.zenkitbak")
+        assertTrue(ok is InspectOutcome.Success, "格式变体应校验通过：${(ok as? InspectOutcome.Failure)?.message}")
+
+        val malformed = readZip(built.bytes)
+        malformed["checksums.sha256"] = "not-a-checksum".toByteArray()
+        val r1 = BackupFormat.inspect(writeZip(malformed), "malformed.zenkitbak")
+        assertTrue(r1 is InspectOutcome.Failure && r1.message.contains("格式无效"), r1.toString())
+
+        val duplicated = readZip(built.bytes)
+        val lines = duplicated["checksums.sha256"]!!.toString(Charsets.UTF_8).lines().filter { it.isNotBlank() }
+        duplicated["checksums.sha256"] = (lines + lines.first()).joinToString("\n").toByteArray(Charsets.UTF_8)
+        val r2 = BackupFormat.inspect(writeZip(duplicated), "dup.zenkitbak")
+        assertTrue(r2 is InspectOutcome.Failure && r2.message.contains("重复"), r2.toString())
+
+        // formatVersion 0 明确提示不支持
+        val zero = readZip(built.bytes)
+        zero["manifest.json"] = zero["manifest.json"]!!.toString(Charsets.UTF_8)
+            .replace("\"formatVersion\": 1", "\"formatVersion\": 0").toByteArray(Charsets.UTF_8)
+        val r3 = BackupFormat.inspect(writeZip(zero), "v0.zenkitbak")
+        assertTrue(r3 is InspectOutcome.Failure && r3.message.contains("v0"), r3.toString())
+    }
+
+    @Test
+    fun missingDeclaredPayloadFileIsRejected() {
+        val built = build()
+        val entries = readZip(built.bytes)
+        entries.remove("sms.json")
+        val outcome = BackupFormat.inspect(writeZip(entries), "missing-sms.zenkitbak")
+        assertTrue(outcome is InspectOutcome.Failure && outcome.message.contains("缺少数据文件"), outcome.toString())
+    }
+
     @Test
     fun payloadJsonCodecsRoundTrip() {
         val payload = samplePayload()
