@@ -80,14 +80,33 @@ class ContactDeduplicator(existing: List<ContactIdentity> = emptyList()) {
         phones.addAll(identity.phones)
     }
 
-    fun isDuplicate(contact: ContactRecord): Boolean = isDuplicate(ContactIdentity.from(contact))
-
-    fun isDuplicate(identity: ContactIdentity): Boolean {
-        if (identity.isEmpty) return false
-        if (identity.phones.any { it in phones }) return true
-        if (identity.name.isEmpty()) return false
-        return entries.any { entry ->
+    /**
+     * 返回与 [identity] 匹配的已记录条目下标（规则见类注释）；未匹配或身份为空时返回 -1。
+     * 下标与构造时传入的非空 [existing] 顺序一一对应，便于调用方定位已存在联系人。
+     */
+    fun findMatchIndex(identity: ContactIdentity): Int {
+        if (identity.isEmpty) return -1
+        if (identity.phones.isNotEmpty()) {
+            val phoneMatch = entries.indexOfFirst { entry -> entry.phones.any { it in identity.phones } }
+            if (phoneMatch >= 0) return phoneMatch
+        }
+        if (identity.name.isEmpty()) return -1
+        return entries.indexOfFirst { entry ->
             entry.name == identity.name && (identity.phones.isEmpty() || entry.phones.isEmpty())
         }
+    }
+
+    fun findMatchIndex(contact: ContactRecord): Int = findMatchIndex(ContactIdentity.from(contact))
+
+    fun isDuplicate(contact: ContactRecord): Boolean = isDuplicate(ContactIdentity.from(contact))
+
+    fun isDuplicate(identity: ContactIdentity): Boolean = findMatchIndex(identity) >= 0
+
+    /** 覆盖更新已存在联系人后，用新身份替换指定下标的条目并重建号码索引。 */
+    fun replace(index: Int, identity: ContactIdentity) {
+        if (index !in entries.indices || identity.isEmpty) return
+        entries[index] = identity
+        phones.clear()
+        entries.forEach { phones.addAll(it.phones) }
     }
 }

@@ -34,11 +34,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zenkit.backup.domain.BackupCounts
 import com.zenkit.backup.domain.BackupFiles
+import com.zenkit.backup.domain.ContactRecord
 import com.zenkit.backup.domain.DataType
 import com.zenkit.backup.domain.HistoryEntry
 import com.zenkit.backup.domain.ImportPreview
+import com.zenkit.backup.domain.RestoreStrategy
 import com.zenkit.backup.domain.RestoreSummary
 import com.zenkit.backup.ui.BackupUiState
+import com.zenkit.backup.ui.RestoreProgress
 import com.zenkit.backup.ui.components.AnimatedCount
 import com.zenkit.backup.ui.components.BackupCard
 import com.zenkit.backup.ui.components.BadgeChip
@@ -50,6 +53,7 @@ import com.zenkit.backup.ui.components.PrimaryButton
 import com.zenkit.backup.ui.components.RestoreGlyph
 import com.zenkit.backup.ui.components.SecondaryButton
 import com.zenkit.backup.ui.components.SectionLabel
+import com.zenkit.backup.ui.components.SegmentedControl
 import com.zenkit.backup.ui.components.ShimmerBox
 import com.zenkit.backup.ui.components.StatusCard
 import com.zenkit.backup.ui.components.StatusTone
@@ -71,6 +75,8 @@ fun ImportScreen(
     onRestore: () -> Unit,
     onOpenPermissions: () -> Unit,
     onClear: () -> Unit,
+    onStrategyChange: (RestoreStrategy) -> Unit,
+    onCancelRestore: () -> Unit,
 ) {
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
@@ -222,8 +228,13 @@ fun ImportScreen(
                         preview = preview,
                         contactsReady = state.contactsReady,
                         restoring = state.restoring,
+                        progress = state.restoreProgress,
+                        cancelRequested = state.restoreCancelRequested,
+                        strategy = state.restoreStrategy,
+                        onStrategyChange = onStrategyChange,
                         onRestore = onRestore,
                         onOpenPermissions = onOpenPermissions,
+                        onCancelRestore = onCancelRestore,
                     )
                     AnimatedVisibility(
                         visible = state.restoreSummary != null && !state.restoring,
@@ -387,6 +398,10 @@ private fun PreviewCard(preview: ImportPreview) {
         }
         Spacer(Modifier.height(14.dp))
         CountGrid(counts = preview.counts)
+        if (preview.payload.contacts.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            ContactDetailList(preview.payload.contacts)
+        }
         Spacer(Modifier.height(12.dp))
         StatusCard(
             title = "本次恢复范围",
@@ -394,6 +409,74 @@ private fun PreviewCard(preview: ImportPreview) {
             tone = StatusTone.INFO,
         )
     }
+}
+
+/** 恢复前展示备份内的联系人明细，最多列出前 5 条，其余以提示说明会在恢复时一并处理。 */
+@Composable
+private fun ContactDetailList(contacts: List<ContactRecord>) {
+    val palette = BackupDesign.palette
+    val colors = MaterialTheme.colorScheme
+    val visible = contacts.take(5)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(BackupSmallShape)
+            .background(palette.fieldBackground)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "联系人明细（共 ${contacts.size} 条）",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.mutedText,
+        )
+        visible.forEach { contact ->
+            Column {
+                Text(
+                    text = contactLabel(contact),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                )
+                val detail = contactDetailLine(contact)
+                if (detail.isNotEmpty()) {
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedText,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        if (contacts.size > visible.size) {
+            Text(
+                text = "…其余 ${contacts.size - visible.size} 条会在恢复时一并处理",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.mutedText,
+            )
+        }
+    }
+}
+
+private fun contactLabel(contact: ContactRecord): String =
+    contact.displayName.trim().ifEmpty {
+        listOf(contact.familyName, contact.givenName)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
+    }.ifEmpty { "未命名联系人" }
+
+private fun contactDetailLine(contact: ContactRecord): String {
+    val parts = mutableListOf<String>()
+    val phones = contact.phones.filter { it.value.isNotBlank() }
+    phones.firstOrNull()?.let { first ->
+        parts.add(if (phones.size > 1) "${first.value} 等 ${phones.size} 个号码" else first.value)
+    }
+    contact.emails.firstOrNull { it.value.isNotBlank() }?.value?.let { parts.add(it) }
+    if (contact.organization.isNotBlank()) parts.add(contact.organization)
+    return parts.joinToString(" · ")
 }
 
 @Composable
@@ -475,8 +558,13 @@ private fun RestoreActionCard(
     preview: ImportPreview,
     contactsReady: Boolean,
     restoring: Boolean,
+    progress: RestoreProgress?,
+    cancelRequested: Boolean,
+    strategy: RestoreStrategy,
+    onStrategyChange: (RestoreStrategy) -> Unit,
     onRestore: () -> Unit,
     onOpenPermissions: () -> Unit,
+    onCancelRestore: () -> Unit,
 ) {
     val palette = BackupDesign.palette
     val contactCount = preview.counts.contacts
@@ -513,9 +601,25 @@ private fun RestoreActionCard(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(10.dp))
+                SegmentedControl(
+                    options = listOf("跳过已存在", "覆盖已存在"),
+                    selectedIndex = if (strategy == RestoreStrategy.OVERWRITE_EXISTING) 1 else 0,
+                    onSelect = { index ->
+                        if (!restoring) {
+                            onStrategyChange(
+                                if (index == 0) RestoreStrategy.SKIP_EXISTING else RestoreStrategy.OVERWRITE_EXISTING,
+                            )
+                        }
+                    },
+                )
+                Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "本机已存在的联系人（同号码，或同名且缺号码）会自动跳过，不会产生重复。",
+                    text = if (strategy == RestoreStrategy.OVERWRITE_EXISTING) {
+                        "本机已存在的联系人（同号码，或同名且缺号码）会用备份中的姓名、号码、邮箱、单位、地址与备注覆盖更新，本机其它字段（如头像）保留；备份内重复条目仍会跳过。"
+                    } else {
+                        "本机已存在的联系人（同号码，或同名且缺号码）会自动跳过，不会产生重复。"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.mutedText,
                 )
@@ -530,10 +634,29 @@ private fun RestoreActionCard(
                     Spacer(Modifier.height(10.dp))
                     ShimmerBox(
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .fillMaxWidth(progress?.fraction?.takeIf { it > 0.02f } ?: 1f)
                             .height(6.dp),
                         shape = BackupPillShape,
                     )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = progress?.let { "正在恢复联系人：${it.done.coerceAtMost(it.total)} / ${it.total}" }
+                                ?: "正在恢复联系人…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.mutedText,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        SecondaryButton(
+                            text = if (cancelRequested) "正在取消…" else "取消恢复",
+                            onClick = onCancelRestore,
+                            enabled = !cancelRequested,
+                        )
+                    }
                 }
             }
         }
@@ -548,10 +671,11 @@ private fun RestoreSummaryCard(
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
     val hasFailure = summary.failed > 0
-    val allSkipped = summary.succeeded == 0 && summary.failed == 0 && summary.skipped > 0
+    val hasUpdated = summary.updated > 0
+    val allSkipped = summary.succeeded == 0 && summary.updated == 0 && summary.failed == 0 && summary.skipped > 0
     BackupCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (hasFailure) {
+            if (hasFailure || summary.cancelled) {
                 WarningGlyph(modifier = Modifier.size(24.dp), tint = palette.warningContent)
             } else {
                 CheckCircleGlyph(modifier = Modifier.size(24.dp), tint = palette.success)
@@ -559,6 +683,7 @@ private fun RestoreSummaryCard(
             Spacer(Modifier.width(10.dp))
             Text(
                 text = when {
+                    summary.cancelled -> "已取消恢复"
                     hasFailure -> "恢复部分完成"
                     allSkipped -> "没有新增联系人"
                     else -> "恢复完成"
@@ -569,28 +694,28 @@ private fun RestoreSummaryCard(
             )
         }
         Spacer(Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            SummaryStatTile(
-                label = "新增",
-                value = summary.succeeded,
-                valueColor = if (summary.succeeded > 0) palette.success else palette.mutedText,
-                modifier = Modifier.weight(1f),
-            )
-            SummaryStatTile(
-                label = "跳过",
-                value = summary.skipped,
-                valueColor = if (summary.skipped > 0) colors.primary else palette.mutedText,
-                modifier = Modifier.weight(1f),
-            )
-            SummaryStatTile(
-                label = "失败",
-                value = summary.failed,
-                valueColor = if (summary.failed == 0) palette.mutedText else colors.error,
-                modifier = Modifier.weight(1f),
-            )
+        val tiles = buildList {
+            add(RestoreStat("新增", summary.succeeded, if (summary.succeeded > 0) palette.success else palette.mutedText))
+            if (hasUpdated) add(RestoreStat("更新", summary.updated, colors.primary))
+            add(RestoreStat("跳过", summary.skipped, if (summary.skipped > 0) colors.primary else palette.mutedText))
+            add(RestoreStat("失败", summary.failed, if (summary.failed == 0) palette.mutedText else colors.error))
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            tiles.chunked(if (tiles.size > 3) 2 else 3).forEach { row ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    row.forEach { tile ->
+                        SummaryStatTile(
+                            label = tile.label,
+                            value = tile.value,
+                            valueColor = tile.valueColor,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
         }
         if (summary.failures.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
@@ -620,16 +745,31 @@ private fun RestoreSummaryCard(
         Spacer(Modifier.height(10.dp))
         Text(
             text = when {
+                summary.cancelled -> buildString {
+                    val remaining = (summary.total - summary.succeeded - summary.updated - summary.skipped - summary.failed)
+                        .coerceAtLeast(0)
+                    append("恢复已取消：已处理 ${summary.total - remaining} / ${summary.total} 条，新增 ${summary.succeeded} 条")
+                    if (hasUpdated) append("，更新 ${summary.updated} 条")
+                    if (summary.skipped > 0) append("，跳过 ${summary.skipped} 条已存在")
+                    if (summary.failed > 0) append("，失败 ${summary.failed} 条")
+                    append("，未处理 $remaining 条。")
+                }
                 hasFailure -> buildString {
                     append("共 ${summary.total} 条联系人：新增 ${summary.succeeded} 条")
+                    if (hasUpdated) append("，更新 ${summary.updated} 条")
                     if (summary.skipped > 0) append("，跳过 ${summary.skipped} 条已存在")
                     append("，失败 ${summary.failed} 条。可检查存储空间后重试。")
                 }
                 allSkipped -> "共 ${summary.total} 条联系人本机均已存在，已全部跳过，未新增重复联系人。短信、通话记录与日历事件本次未写回。"
                 else -> buildString {
                     append("共 ${summary.total} 条联系人：新增 ${summary.succeeded} 条")
+                    if (hasUpdated) append("，更新 ${summary.updated} 条")
                     if (summary.skipped > 0) append("，跳过 ${summary.skipped} 条已存在")
-                    append("。已存在的联系人保持原样，不会被覆盖。短信、通话记录与日历事件本次未写回。")
+                    append(
+                        if (hasUpdated) "。已存在的联系人已按备份覆盖更新。"
+                        else "。已存在的联系人保持原样，不会被覆盖。",
+                    )
+                    append("短信、通话记录与日历事件本次未写回。")
                 }
             },
             style = MaterialTheme.typography.bodySmall,
@@ -643,6 +783,8 @@ private fun RestoreSummaryCard(
         )
     }
 }
+
+private class RestoreStat(val label: String, val value: Int, val valueColor: Color)
 
 @Composable
 private fun SummaryStatTile(

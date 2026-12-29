@@ -17,6 +17,7 @@ import com.zenkit.backup.domain.ExportStage
 import com.zenkit.backup.domain.HistoryEntry
 import com.zenkit.backup.domain.InspectOutcome
 import com.zenkit.backup.domain.InspectResult
+import com.zenkit.backup.domain.RestoreOptions
 import com.zenkit.backup.domain.RestoreSummary
 import com.zenkit.backup.domain.SmsRecord
 import kotlinx.coroutines.Dispatchers
@@ -147,13 +148,18 @@ class AndroidBackupGateway(
         }
     }
 
-    override suspend fun restoreContacts(payload: BackupPayload): RestoreSummary = withContext(Dispatchers.IO) {
+    override suspend fun restoreContacts(
+        payload: BackupPayload,
+        options: RestoreOptions,
+        onProgress: (done: Int, total: Int) -> Unit,
+        isCancelled: () -> Boolean,
+    ): RestoreSummary = withContext(Dispatchers.IO) {
         if (payload.contacts.isEmpty()) return@withContext RestoreSummary(0, 0, 0)
         if (!isPermissionGranted(DataType.CONTACTS)) {
             return@withContext RestoreSummary(payload.contacts.size, 0, payload.contacts.size, listOf("缺少通讯录读写权限"))
         }
         try {
-            contactRestorer.restore(payload.contacts)
+            contactRestorer.restore(payload.contacts, options, onProgress, isCancelled)
         } catch (_: SecurityException) {
             RestoreSummary(payload.contacts.size, 0, payload.contacts.size, listOf("缺少通讯录读写权限"))
         } catch (e: Exception) {

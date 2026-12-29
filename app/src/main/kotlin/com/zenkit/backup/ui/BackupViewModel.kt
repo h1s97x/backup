@@ -12,6 +12,8 @@ import com.zenkit.backup.domain.DataType
 import com.zenkit.backup.domain.ExportResult
 import com.zenkit.backup.domain.HistoryEntry
 import com.zenkit.backup.domain.InspectResult
+import com.zenkit.backup.domain.RestoreOptions
+import com.zenkit.backup.domain.RestoreStrategy
 import com.zenkit.backup.domain.RestoreSummary
 import com.zenkit.backup.domain.SettingsStore
 import com.zenkit.backup.domain.ThemeMode
@@ -31,6 +33,8 @@ class BackupViewModel(
 
     private val workScope: CoroutineScope = scope ?: viewModelScope
     private var messageCounter = 0L
+    @Volatile
+    private var cancelRestoreRequested = false
 
     private val _state = MutableStateFlow(initialState())
     val state: StateFlow<BackupUiState> = _state.asStateFlow()
@@ -179,8 +183,17 @@ class BackupViewModel(
     fun inspectBackup(id: String) {
         if (id.isBlank()) return
         _state.update {
-            it.copy(inspecting = true, importPreview = null, importError = null, restoreSummary = null)
+            it.copy(
+                inspecting = true,
+                importPreview = null,
+                importError = null,
+                restoreSummary = null,
+                restoreProgress = null,
+                restoreCancelRequested = false,
+                restoreStrategy = RestoreStrategy.SKIP_EXISTING,
+            )
         }
+        cancelRestoreRequested = false
         workScope.launch {
             val result = try {
                 gateway.inspect(id)
@@ -197,9 +210,25 @@ class BackupViewModel(
     }
 
     fun clearImport() {
+        cancelRestoreRequested = false
         _state.update {
-            it.copy(inspecting = false, importPreview = null, importError = null, restoreSummary = null, restoring = false)
+            it.copy(
+                inspecting = false,
+                importPreview = null,
+                importError = null,
+                restoreSummary = null,
+                restoring = false,
+                restoreProgress = null,
+                restoreCancelRequested = false,
+                restoreStrategy = RestoreStrategy.SKIP_EXISTING,
+            )
         }
+    }
+
+    /** 切换已存在联系人的处理方式：跳过或覆盖更新；恢复进行中不允许切换。 */
+    fun setRestoreStrategy(strategy: RestoreStrategy) {
+        if (_state.value.restoring) return
+        _state.update { it.copy(restoreStrategy = strategy) }
     }
 
     /** 返回 false 表示未开始恢复（无可恢复预览、权限不足或预览无联系人）。 */
@@ -220,22 +249,55 @@ class BackupViewModel(
             postMessage("备份中没有联系人，无需恢复")
             return false
         }
-        _state.update { it.copy(restoring = true, restoreSummary = null, importError = null) }
+        cancelRestoreRequested = false
+        val total = preview.payload.contacts.size
+        _state.update {
+            it.copy(
+                restoring = true,
+                restoreSummary = null,
+                importError = null,
+                restoreProgress = RestoreProgress(0, total),
+                restoreCancelRequested = false,
+            )
+        }
+        val options = RestoreOptions(snapshot.restoreStrategy)
         workScope.launch {
             val summary = try {
-                gateway.restoreContacts(preview.payload)
+                gateway.restoreContacts(
+                    payload = preview.payload,
+                    options = options,
+                    onProgress = { done, count ->
+                        _state.update { it.copy(restoreProgress = RestoreProgress(done, count)) }
+                    },
+                    isCancelled = { cancelRestoreRequested },
+                )
             } catch (e: Exception) {
                 RestoreSummary(
-                    total = preview.payload.contacts.size,
+                    total = total,
                     succeeded = 0,
-                    failed = preview.payload.contacts.size,
+                    failed = total,
                     failures = listOf("恢复失败：${e.message ?: "未知错误"}"),
                 )
             }
-            _state.update { it.copy(restoring = false, restoreSummary = summary) }
+            cancelRestoreRequested = false
+            _state.update {
+                it.copy(
+                    restoring = false,
+                    restoreProgress = null,
+                    restoreCancelRequested = false,
+                    restoreSummary = summary,
+                )
+            }
             postMessage(formatRestoreMessage(summary))
         }
         return true
+    }
+
+    /** 请求取消正在进行的联系人恢复：当前条目处理完后停止，未处理的条目不计入失败。 */
+    fun cancelRestore() {
+        if (!_state.value.restoring || cancelRestoreRequested) return
+        cancelRestoreRequested = true
+        _state.update { it.copy(restoreCancelRequested = true) }
     }
 
     fun notifyMissingPermissions(types: List<DataType>) {
@@ -265,8 +327,14 @@ class BackupViewModel(
 
     internal fun formatRestoreMessage(summary: RestoreSummary): String {
         val parts = mutableListOf("新增 ${summary.succeeded} 条")
+        if (summary.updated > 0) parts.add("更新 ${summary.updated} 条")
         if (summary.skipped > 0) parts.add("跳过 ${summary.skipped} 条已存在")
         if (summary.failed > 0) parts.add("失败 ${summary.failed} 条")
+        if (summary.cancelled) {
+            val remaining = summary.total - summary.succeeded - summary.updated - summary.skipped - summary.failed
+            if (remaining > 0) parts.add("未处理 $remaining 条")
+            return "已取消恢复：" + parts.joinToString("，")
+        }
         return "恢复完成：" + parts.joinToString("，")
     }
 

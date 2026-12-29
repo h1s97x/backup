@@ -15,11 +15,14 @@ import com.zenkit.backup.domain.ExportResult
 import com.zenkit.backup.domain.ExportStage
 import com.zenkit.backup.domain.InspectResult
 import com.zenkit.backup.domain.LabeledValue
+import com.zenkit.backup.domain.RestoreOptions
+import com.zenkit.backup.domain.RestoreStrategy
 import com.zenkit.backup.domain.RestoreSummary
 import com.zenkit.backup.domain.SmsRecord
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -76,9 +79,20 @@ class AndroidBackupGatewayTest {
 
     private class FakeRestorer : ContactRestorer {
         var received: List<ContactRecord> = emptyList()
+        var receivedOptions: RestoreOptions = RestoreOptions()
+        var progressCallback: ((Int, Int) -> Unit)? = null
+        var cancelProbe: () -> Boolean = { false }
         var summary: RestoreSummary? = null
-        override fun restore(contacts: List<ContactRecord>): RestoreSummary {
+        override fun restore(
+            contacts: List<ContactRecord>,
+            options: RestoreOptions,
+            onProgress: (done: Int, total: Int) -> Unit,
+            isCancelled: () -> Boolean,
+        ): RestoreSummary {
             received = contacts
+            receivedOptions = options
+            progressCallback = onProgress
+            cancelProbe = isCancelled
             return summary ?: RestoreSummary(contacts.size, contacts.size, 0)
         }
     }
@@ -220,11 +234,38 @@ class AndroidBackupGatewayTest {
         val allSkipped = gateway.restoreContacts(payload)
         assertEquals(RestoreSummary(2, 0, 0, emptyList(), skipped = 2), allSkipped)
 
+        // 覆盖更新策略与 updated 计数透传给恢复器与调用方
+        restorer.summary = RestoreSummary(total = 2, succeeded = 1, failed = 0, updated = 1)
+        val overwritten = gateway.restoreContacts(payload, RestoreOptions(RestoreStrategy.OVERWRITE_EXISTING))
+        assertEquals(RestoreStrategy.OVERWRITE_EXISTING, restorer.receivedOptions.strategy)
+        assertEquals(RestoreSummary(2, 1, 0, updated = 1), overwritten)
+
         permissions.granted.clear()
         val denied = gateway.restoreContacts(payload)
         assertEquals(0, denied.succeeded)
         assertEquals(2, denied.failed)
         assertEquals(0, gateway.restoreContacts(BackupPayload()).total)
+    }
+
+    @Test
+    fun restoreForwardsProgressAndCancelSignal() = runBlocking {
+        val restorer = FakeRestorer()
+        val payload = BackupPayload(contacts = FakeSource().contacts)
+        var cancelFlag = false
+        val progress = mutableListOf<Pair<Int, Int>>()
+        restorer.summary = RestoreSummary(total = 2, succeeded = 1, failed = 0, cancelled = true)
+        val result = gateway(restorer = restorer).restoreContacts(
+            payload = payload,
+            options = RestoreOptions(RestoreStrategy.SKIP_EXISTING),
+            onProgress = { done, total -> progress.add(done to total) },
+            isCancelled = { cancelFlag },
+        )
+        assertEquals(RestoreSummary(total = 2, succeeded = 1, failed = 0, cancelled = true), result)
+        restorer.progressCallback?.invoke(1, 2)
+        assertEquals(listOf(1 to 2), progress)
+        assertFalse(restorer.cancelProbe())
+        cancelFlag = true
+        assertTrue(restorer.cancelProbe())
     }
 
     @Test

@@ -16,6 +16,8 @@ import com.zenkit.backup.domain.HistoryEntry
 import com.zenkit.backup.domain.ImportPreview
 import com.zenkit.backup.domain.InspectResult
 import com.zenkit.backup.domain.LabeledValue
+import com.zenkit.backup.domain.RestoreOptions
+import com.zenkit.backup.domain.RestoreStrategy
 import com.zenkit.backup.domain.RestoreSummary
 import com.zenkit.backup.domain.SettingsStore
 import com.zenkit.backup.domain.ThemeMode
@@ -38,7 +40,11 @@ class BackupViewModelTest {
         var history: List<HistoryEntry> = emptyList()
         var inspectResult: InspectResult = InspectResult.Failure("找不到备份文件")
         val restoreCalls = mutableListOf<BackupPayload>()
+        val restoreOptions = mutableListOf<RestoreOptions>()
         var restoreResult: RestoreSummary = RestoreSummary(1, 1, 0)
+        var restoreImpl: (
+            suspend (BackupPayload, RestoreOptions, (Int, Int) -> Unit, () -> Boolean) -> RestoreSummary
+        )? = null
         val deleteCalls = mutableListOf<String>()
         var deleteResult: Boolean = true
         val renameCalls = mutableListOf<Pair<String, String>>()
@@ -65,8 +71,15 @@ class BackupViewModelTest {
 
         override suspend fun inspect(id: String): InspectResult = inspectResult
 
-        override suspend fun restoreContacts(payload: BackupPayload): RestoreSummary {
+        override suspend fun restoreContacts(
+            payload: BackupPayload,
+            options: RestoreOptions,
+            onProgress: (done: Int, total: Int) -> Unit,
+            isCancelled: () -> Boolean,
+        ): RestoreSummary {
             restoreCalls.add(payload)
+            restoreOptions.add(options)
+            restoreImpl?.let { return it(payload, options, onProgress, isCancelled) }
             return restoreResult
         }
 
@@ -269,9 +282,86 @@ class BackupViewModelTest {
         assertEquals(2, vm.state.value.restoreSummary?.skipped)
         assertEquals("恢复完成：新增 1 条，跳过 2 条已存在", vm.state.value.message?.text)
 
+        // 覆盖更新策略：策略透传给网关，提示与汇总体现更新条数
+        gateway.restoreResult = RestoreSummary(total = 4, succeeded = 1, failed = 0, updated = 2, skipped = 1)
+        vm.setRestoreStrategy(RestoreStrategy.OVERWRITE_EXISTING)
+        vm.restoreContacts()
+        assertEquals(RestoreStrategy.OVERWRITE_EXISTING, gateway.restoreOptions.last().strategy)
+        assertEquals(2, vm.state.value.restoreSummary?.updated)
+        assertEquals("恢复完成：新增 1 条，更新 2 条，跳过 1 条已存在", vm.state.value.message?.text)
+
         vm.clearImport()
         assertNull(vm.state.value.importPreview)
         assertNull(vm.state.value.restoreSummary)
+        assertEquals(RestoreStrategy.SKIP_EXISTING, vm.state.value.restoreStrategy)
+    }
+
+    @Test
+    fun restoreStrategyResetsOnNewInspectAndIsIgnoredWhileRestoring() {
+        val gateway = FakeGateway().apply {
+            granted.add(DataType.CONTACTS)
+            inspectResult = InspectResult.Success(preview(listOf(ContactRecord("测试甲"))))
+        }
+        val vm = viewModel(gateway)
+        vm.onResume()
+        vm.inspectBackup("content://demo")
+        vm.setRestoreStrategy(RestoreStrategy.OVERWRITE_EXISTING)
+        assertEquals(RestoreStrategy.OVERWRITE_EXISTING, vm.state.value.restoreStrategy)
+        // 重新选择备份后回到默认的「跳过已存在」
+        vm.inspectBackup("content://demo-2")
+        assertEquals(RestoreStrategy.SKIP_EXISTING, vm.state.value.restoreStrategy)
+        // 默认策略下恢复透传 SKIP_EXISTING
+        vm.restoreContacts()
+        assertEquals(RestoreStrategy.SKIP_EXISTING, gateway.restoreOptions.last().strategy)
+    }
+
+    @Test
+    fun restoreReportsProgressAndSupportsCancel() {
+        val gateway = FakeGateway().apply {
+            granted.add(DataType.CONTACTS)
+            inspectResult = InspectResult.Success(
+                preview(
+                    listOf(
+                        ContactRecord("测试甲", phones = listOf(LabeledValue("13800000001", "CELL"))),
+                        ContactRecord("测试乙"),
+                    ),
+                ),
+            )
+        }
+        val vm = viewModel(gateway)
+        vm.onResume()
+        vm.inspectBackup("content://demo")
+        assertNull(vm.state.value.restoreProgress)
+
+        var progressSeen: RestoreProgress? = null
+        var cancelSeen = false
+        var cancelFlagBefore = false
+        gateway.restoreImpl = { _, _, onProgress, isCancelled ->
+            cancelFlagBefore = isCancelled()
+            onProgress(1, 2)
+            progressSeen = vm.state.value.restoreProgress
+            vm.cancelRestore()
+            cancelSeen = isCancelled() && vm.state.value.restoreCancelRequested
+            RestoreSummary(total = 2, succeeded = 1, failed = 0, cancelled = true)
+        }
+        assertTrue(vm.restoreContacts())
+        assertFalse(cancelFlagBefore)
+        assertEquals(RestoreProgress(1, 2), progressSeen)
+        assertEquals(0.5f, progressSeen!!.fraction)
+        assertTrue(cancelSeen)
+        val state = vm.state.value
+        assertFalse(state.restoring)
+        assertNull(state.restoreProgress)
+        assertFalse(state.restoreCancelRequested)
+        assertEquals(true, state.restoreSummary?.cancelled)
+        assertEquals("已取消恢复：新增 1 条，未处理 1 条", state.message?.text)
+
+        // 非恢复状态下取消请求不会改变状态
+        vm.cancelRestore()
+        assertFalse(vm.state.value.restoreCancelRequested)
+        // 进度条占比在极端值下被钳制
+        assertEquals(0f, RestoreProgress(0, 0).fraction)
+        assertEquals(1f, RestoreProgress(5, 2).fraction)
     }
 
     @Test

@@ -220,6 +220,19 @@ sealed interface InspectResult {
     data class Failure(val message: String) : InspectResult
 }
 
+/** 恢复联系人时对「本机已存在联系人」的处理方式。 */
+enum class RestoreStrategy {
+    /** 跳过已存在的联系人（默认，不会修改本机数据）。 */
+    SKIP_EXISTING,
+
+    /** 用备份中的字段覆盖更新已存在的联系人。 */
+    OVERWRITE_EXISTING,
+}
+
+data class RestoreOptions(
+    val strategy: RestoreStrategy = RestoreStrategy.SKIP_EXISTING,
+)
+
 data class RestoreSummary(
     val total: Int,
     val succeeded: Int,
@@ -227,6 +240,10 @@ data class RestoreSummary(
     val failures: List<String> = emptyList(),
     /** 本机已存在而跳过的条数（按规范化姓名与号码判重，不做合并或覆盖）。 */
     val skipped: Int = 0,
+    /** 覆盖更新已存在联系人成功的条数（仅「覆盖已存在」策略下可能大于 0）。 */
+    val updated: Int = 0,
+    /** 是否因用户取消而提前结束（未处理的条目不计入失败）。 */
+    val cancelled: Boolean = false,
 )
 
 data class HistoryEntry(

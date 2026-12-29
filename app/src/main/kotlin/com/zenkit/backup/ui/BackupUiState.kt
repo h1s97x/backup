@@ -8,6 +8,7 @@ import com.zenkit.backup.domain.ExportResult
 import com.zenkit.backup.domain.ExportStage
 import com.zenkit.backup.domain.HistoryEntry
 import com.zenkit.backup.domain.ImportPreview
+import com.zenkit.backup.domain.RestoreStrategy
 import com.zenkit.backup.domain.RestoreSummary
 import com.zenkit.backup.domain.UiMessage
 
@@ -24,7 +25,13 @@ data class BackupUiState(
     val importPreview: ImportPreview? = null,
     val importError: String? = null,
     val restoring: Boolean = false,
+    /** 恢复进行中的进度（已处理条数 / 总条数），未在恢复时为 null。 */
+    val restoreProgress: RestoreProgress? = null,
+    /** 用户已点击「取消恢复」，等待当前条目处理完即停止。 */
+    val restoreCancelRequested: Boolean = false,
     val restoreSummary: RestoreSummary? = null,
+    /** 本机已存在联系人的处理方式：跳过或覆盖更新。 */
+    val restoreStrategy: RestoreStrategy = RestoreStrategy.SKIP_EXISTING,
     val message: UiMessage? = null,
 ) {
     val missingSelected: List<DataType>
@@ -38,4 +45,9 @@ data class BackupUiState(
 
     val contactsReady: Boolean
         get() = permissions[DataType.CONTACTS] == true
+}
+
+data class RestoreProgress(val done: Int, val total: Int) {
+    val fraction: Float
+        get() = if (total <= 0) 0f else (done.toFloat() / total).coerceIn(0f, 1f)
 }

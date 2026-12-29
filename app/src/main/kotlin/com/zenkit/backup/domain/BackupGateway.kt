@@ -10,7 +10,12 @@ interface BackupGateway {
     /** 读取并校验指定备份（历史条目 id 或系统文件选择器返回的 content:// URI）。 */
     suspend fun inspect(id: String): InspectResult
 
-    suspend fun restoreContacts(payload: BackupPayload): RestoreSummary
+    suspend fun restoreContacts(
+        payload: BackupPayload,
+        options: RestoreOptions = RestoreOptions(),
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+    ): RestoreSummary
 
     /** 删除历史中的备份文件；失败返回 false。 */
     suspend fun deleteBackup(id: String): Boolean

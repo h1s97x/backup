@@ -255,6 +255,8 @@ private fun BackupContent(
                                     },
                                     onOpenPermissions = { showPermissions = true },
                                     onClear = viewModel::clearImport,
+                                    onStrategyChange = viewModel::setRestoreStrategy,
+                                    onCancelRestore = viewModel::cancelRestore,
                                 )
 
                                 MainTab.HISTORY -> HistoryScreen(
