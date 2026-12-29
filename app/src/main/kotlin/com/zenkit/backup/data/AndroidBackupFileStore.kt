@@ -18,10 +18,11 @@ class AndroidBackupFileStore(context: Context) : BackupFileStore {
     private val appContext = context.applicationContext
 
     private val contentResolver get() = appContext.contentResolver
-    private val relativeDir: String = Environment.DIRECTORY_DOCUMENTS + "/ZenKitBackup/"
+    private val relativeDir: String = Environment.DIRECTORY_DOCUMENTS + "/" + BackupFiles.DIR_NAME + "/"
+    private val legacyRelativeDir: String = Environment.DIRECTORY_DOCUMENTS + "/" + BackupFiles.LEGACY_DIR_NAME + "/"
 
     override val locationLabel: String
-        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "文档/ZenKitBackup" else "应用专属文档/ZenKitBackup"
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "文档/${BackupFiles.DIR_NAME}" else "应用专属文档/${BackupFiles.DIR_NAME}"
 
     override fun writeBackup(fileName: String, bytes: ByteArray): String {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -60,16 +61,16 @@ class AndroidBackupFileStore(context: Context) : BackupFileStore {
     }
 
     private fun writeToLegacyDir(fileName: String, bytes: ByteArray): String {
-        val dir = legacyDir()
+        val dir = docsDir(BackupFiles.DIR_NAME).apply { mkdirs() }
         val file = File(dir, fileName)
         file.writeBytes(bytes)
         return file.absolutePath
     }
 
-    private fun legacyDir(): File {
+    private fun docsDir(name: String): File {
         val base = appContext.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)
             ?: File(appContext.filesDir, "documents")
-        return File(base, "ZenKitBackup").apply { mkdirs() }
+        return File(base, name)
     }
 
     override fun listBackups(): List<StoredBackupMeta> {
@@ -86,12 +87,15 @@ class AndroidBackupFileStore(context: Context) : BackupFileStore {
             android.provider.MediaStore.MediaColumns.DATE_MODIFIED,
         )
         val result = mutableListOf<StoredBackupMeta>()
-        val selection = "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${android.provider.MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?"
+        // 同时列出新目录与旧版 ZenKitBackup 目录，保证旧备份仍可被读取与恢复。
+        val selection = "(${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} = ? OR " +
+            "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} = ?) AND " +
+            "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?"
         contentResolver.query(
             collection,
             projection,
             selection,
-            arrayOf(relativeDir, "%.zenkitbak"),
+            arrayOf(relativeDir, legacyRelativeDir, "%${BackupFiles.EXTENSION}"),
             "${android.provider.MediaStore.MediaColumns.DATE_ADDED} DESC",
         )?.use { cursor ->
             val idIndex = cursor.getColumnIndexOrThrow(android.provider.MediaStore.MediaColumns._ID)
@@ -112,8 +116,21 @@ class AndroidBackupFileStore(context: Context) : BackupFileStore {
     }
 
     private fun listFromLegacyDir(): List<StoredBackupMeta> {
-        val files = legacyDir().listFiles { file -> file.isFile && file.name.endsWith(".zenkitbak") } ?: return emptyList()
-        return files.map { StoredBackupMeta(id = it.absolutePath, fileName = it.name, sizeBytes = it.length(), dateAddedMillis = it.lastModified()) }
+        // 新目录不存在时无需创建：仅列出已存在的目录，同时兼容读取旧版 ZenKitBackup 目录。
+        val dirs = listOf(docsDir(BackupFiles.DIR_NAME), docsDir(BackupFiles.LEGACY_DIR_NAME))
+        val metas = mutableListOf<StoredBackupMeta>()
+        for (dir in dirs) {
+            val files = dir.listFiles { file -> file.isFile && BackupFiles.isBackupFileName(file.name) } ?: continue
+            files.mapTo(metas) { file ->
+                StoredBackupMeta(
+                    id = file.absolutePath,
+                    fileName = file.name,
+                    sizeBytes = file.length(),
+                    dateAddedMillis = file.lastModified(),
+                )
+            }
+        }
+        return metas.sortedByDescending { it.dateAddedMillis }
     }
 
     override fun readBytes(id: String, maxBytes: Int): ByteArray {

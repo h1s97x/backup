@@ -47,12 +47,12 @@ class BackupViewModelTest {
             return exportImpl?.invoke(selection, onProgress)
                 ?: ExportResult.Success(
                     ExportInfo(
-                        fileName = "ZenKitBackup_test.zenkitbak",
+                        fileName = "Backup_test.zenkitbak",
                         sizeBytes = 2048,
                         checksum = "a".repeat(64),
                         counts = BackupCounts(contacts = 1),
                         createdAt = 1_767_000_000_000,
-                        location = "文档/ZenKitBackup",
+                        location = "文档/Backup",
                     ),
                 )
         }
@@ -85,7 +85,7 @@ class BackupViewModelTest {
         val payload = BackupPayload(contacts = contacts)
         val counts = payload.counts()
         return ImportPreview(
-            fileName = "ZenKitBackup_demo.zenkitbak",
+            fileName = "Backup_demo.zenkitbak",
             createdAt = 1_767_000_000_000,
             sizeBytes = 1234,
             manifest = BackupManifest(
@@ -176,23 +176,23 @@ class BackupViewModelTest {
                 onProgress(ExportStage.READING_CONTACTS)
                 onProgress(ExportStage.SAVING)
                 ExportResult.Success(
-                    ExportInfo("ZenKitBackup_ok.zenkitbak", 4096, "b".repeat(64), BackupCounts(contacts = 2, sms = 1), 1_767_000_000_000, "文档/ZenKitBackup"),
+                    ExportInfo("Backup_ok.zenkitbak", 4096, "b".repeat(64), BackupCounts(contacts = 2, sms = 1), 1_767_000_000_000, "文档/Backup"),
                 )
             }
         }
         val vm = viewModel(gateway)
-        gateway.history = listOf(HistoryEntry("id-ok", "ZenKitBackup_ok.zenkitbak", 1_767_000_000_000, 4096, BackupCounts(contacts = 2, sms = 1), "b".repeat(64)))
+        gateway.history = listOf(HistoryEntry("id-ok", "Backup_ok.zenkitbak", 1_767_000_000_000, 4096, BackupCounts(contacts = 2, sms = 1), "b".repeat(64)))
         val started = vm.startExport()
         assertTrue(started)
         val state = vm.state.value
         assertFalse(state.exporting)
         assertNull(state.exportStage)
         val result = assertIs<ExportResult.Success>(state.exportResult)
-        assertEquals("ZenKitBackup_ok.zenkitbak", result.info.fileName)
+        assertEquals("Backup_ok.zenkitbak", result.info.fileName)
         assertEquals(listOf(BackupSelection()), gateway.exportCalls)
         assertEquals(1, state.history.size)
         assertEquals("id-ok", state.history.single().id)
-        assertEquals("备份完成：ZenKitBackup_ok.zenkitbak", state.message?.text)
+        assertEquals("备份完成：Backup_ok.zenkitbak", state.message?.text)
     }
 
     @Test

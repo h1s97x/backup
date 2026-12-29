@@ -254,7 +254,7 @@ fun HomeScreen(
 
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "备份文件保存在「文档/ZenKitBackup」（Android 9 及以下为应用专属文档目录），不会上传到任何服务器。",
+            text = "备份文件保存在「文档/Backup」（Android 9 及以下为应用专属文档目录），不会上传到任何服务器。",
             style = MaterialTheme.typography.bodySmall,
             color = palette.mutedText,
             modifier = Modifier.padding(horizontal = 4.dp),

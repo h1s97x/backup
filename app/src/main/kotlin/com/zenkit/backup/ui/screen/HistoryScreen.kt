@@ -57,7 +57,7 @@ import com.zenkit.backup.ui.theme.BackupDesign
 import com.zenkit.backup.ui.theme.BackupPillShape
 import com.zenkit.backup.ui.theme.BackupSmallShape
 
-/** 备份历史：列出 Documents/ZenKitBackup 里的备份文件（名称、时间、大小、条目数）。 */
+/** 备份历史：列出 Documents/Backup（并兼容旧版 ZenKitBackup 目录）里的备份文件（名称、时间、大小、条目数）。 */
 @Composable
 fun HistoryScreen(
     state: BackupUiState,
@@ -101,7 +101,7 @@ fun HistoryScreen(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "保存在「文档/ZenKitBackup」中的备份文件",
+                    text = "保存在「文档/Backup」中的备份文件",
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.mutedText,
                 )

@@ -33,7 +33,7 @@ Android 本地备份与换机工具，包名 `com.zenkit.backup`，全简体中�
 | `READ_CALENDAR` | 备份日历事件 |
 
 - 未声明 `INTERNET` 权限，没有任何联网代码或三方网络 SDK。
-- 不声明存储权限：Android 10+ 通过 MediaStore 写入 `Documents/ZenKitBackup/`，Android 8–9 写入应用专属外部文档目录。
+- 不声明存储权限：Android 10+ 通过 MediaStore 写入 `Documents/Backup/`，Android 8–9 写入应用专属外部文档目录；旧版本保存的 `Documents/ZenKitBackup/` 备份仍会被列出并可正常读取恢复。
 - 备份文件只保存在本机，不上传任何服务器；应用关闭了系统自动备份（`allowBackup="false"`）。
 
 ## 备份文件说明

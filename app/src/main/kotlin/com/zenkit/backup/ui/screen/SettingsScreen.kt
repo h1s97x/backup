@@ -224,7 +224,7 @@ fun SettingsScreen(
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                     InfoRow(
                         label = "保存位置",
-                        value = "文档/ZenKitBackup（Android 9 及以下为应用专属文档目录）",
+                        value = "文档/Backup（Android 9 及以下为应用专属文档目录）",
                     )
                     InfoRow(
                         label = "文件格式",

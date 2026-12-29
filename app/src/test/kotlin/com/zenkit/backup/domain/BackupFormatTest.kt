@@ -101,10 +101,10 @@ class BackupFormatTest {
         assertEquals(built.consumesChecksums(), entries["checksums.sha256"]!!.toString(Charsets.UTF_8))
         assertTrue(entries["manifest.json"]!!.toString(Charsets.UTF_8).contains("\"format\": \"zenkitbak\""))
 
-        val outcome = BackupFormat.inspect(built.bytes, "ZenKitBackup_20260101_000000.zenkitbak")
+        val outcome = BackupFormat.inspect(built.bytes, "Backup_20260101_000000.zenkitbak")
         assertTrue(outcome is InspectOutcome.Success, "应校验通过：${(outcome as? InspectOutcome.Failure)?.message}")
         val preview = (outcome as InspectOutcome.Success).preview
-        assertEquals("ZenKitBackup_20260101_000000.zenkitbak", preview.fileName)
+        assertEquals("Backup_20260101_000000.zenkitbak", preview.fileName)
         assertEquals(createdAt, preview.createdAt)
         assertEquals(built.bytes.size.toLong(), preview.sizeBytes)
         assertEquals(BackupCounts(2, 2, 1, 1), preview.counts)
@@ -240,7 +240,7 @@ class BackupFormatTest {
     @Test
     fun filesHelpersFormatNameSizeAndTime() {
         val name = BackupFiles.generateFileName(createdAt)
-        assertTrue(Regex("ZenKitBackup_\\d{8}_\\d{6}\\.zenkitbak").matches(name), name)
+        assertTrue(Regex("Backup_\\d{8}_\\d{6}\\.zenkitbak").matches(name), name)
         assertEquals("512 B", BackupFiles.formatSize(512))
         assertEquals("1.0 KB", BackupFiles.formatSize(1024))
         assertEquals("1.5 KB", BackupFiles.formatSize(1536))
@@ -248,5 +248,21 @@ class BackupFormatTest {
         assertTrue(Regex("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}").matches(BackupFiles.formatDateTime(createdAt)))
         assertEquals("0123456789abcdef…", BackupFiles.shortChecksum("0123456789abcdef0123456789abcdef"))
         assertEquals("short", BackupFiles.shortChecksum("short"))
+    }
+
+    @Test
+    fun newNamingDropsZenKitPrefixAndStillAcceptsLegacyBackups() {
+        // 用户可见目录与文件名去掉 ZenKit 前缀
+        assertEquals("Backup", BackupFiles.DIR_NAME)
+        assertEquals("ZenKitBackup", BackupFiles.LEGACY_DIR_NAME)
+        val name = BackupFiles.generateFileName(createdAt)
+        assertTrue(name.startsWith("Backup_"), name)
+        assertTrue(!name.contains("ZenKit"), name)
+        // 新文件名与旧版 ZenKitBackup_*.zenkitbak 都视为备份文件，旧备份可继续读取
+        assertTrue(BackupFiles.isBackupFileName(name))
+        assertTrue(BackupFiles.isBackupFileName("ZenKitBackup_20261228_101010.zenkitbak"))
+        assertTrue(BackupFiles.isBackupFileName("UPPER.ZENKIBAK"))
+        assertTrue(!BackupFiles.isBackupFileName(".hidden.zenkitbak"))
+        assertTrue(!BackupFiles.isBackupFileName("notes.txt"))
     }
 }

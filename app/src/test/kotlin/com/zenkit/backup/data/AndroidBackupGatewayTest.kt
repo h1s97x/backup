@@ -47,7 +47,7 @@ class AndroidBackupGatewayTest {
     private class FakeFileStore : BackupFileStore {
         val files = LinkedHashMap<String, Pair<String, ByteArray>>()
         var counter = 0
-        override val locationLabel: String = "文档/ZenKitBackup"
+        override val locationLabel: String = "文档/Backup"
         override fun writeBackup(fileName: String, bytes: ByteArray): String {
             counter++
             val id = "content://media/external/file/$counter"
@@ -108,7 +108,7 @@ class AndroidBackupGatewayTest {
         val info = (result as ExportResult.Success).info
         assertEquals(BackupFiles.generateFileName(1_767_000_000_000L), info.fileName)
         assertEquals(BackupCounts(2, 1, 1, 1), info.counts)
-        assertEquals("文档/ZenKitBackup", info.location)
+        assertEquals("文档/Backup", info.location)
         assertEquals(64, info.checksum.length)
         assertEquals(
             listOf(
