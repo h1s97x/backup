@@ -21,6 +21,7 @@ Android 本地备份与换机工具，包名 `com.zenkit.backup`，全简体中�
 - 依赖本地共享库 zenkit-common，构建前需先将其发布到本地 Maven 仓库或按项目配置传入其路径。
 - 构建安装包：`./gradlew :app:assembleDebug`，产物为 `app/build/outputs/apk/debug/app-debug.apk`。
 - 运行单元测试：`./gradlew :app:testDebugUnitTest`。
+- 真机 / 模拟器验收项与操作步骤见 [docs/device-verification-steps.md](docs/device-verification-steps.md)。
 
 ## 权限与隐私
 
