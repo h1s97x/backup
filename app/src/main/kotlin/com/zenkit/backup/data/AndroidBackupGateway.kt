@@ -184,6 +184,15 @@ class AndroidBackupGateway(
         }
     }
 
+    override suspend fun copyToUri(id: String, targetUri: String): Boolean = withContext(Dispatchers.IO) {
+        if (id.isBlank() || targetUri.isBlank()) return@withContext false
+        try {
+            fileStore.copyToUri(id, targetUri)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun permissionLabel(type: DataType): String = when (type) {
         DataType.CONTACTS -> "通讯录"
         DataType.SMS -> "短信"

@@ -70,6 +70,7 @@ import com.zenkit.backup.ui.components.ChevronRightGlyph
 import com.zenkit.backup.ui.components.ContactsGlyph
 import com.zenkit.backup.ui.components.LockGlyph
 import com.zenkit.backup.ui.components.PrimaryButton
+import com.zenkit.backup.ui.components.SecondaryButton
 import com.zenkit.backup.ui.components.SectionLabel
 import com.zenkit.backup.ui.components.ShieldGlyph
 import com.zenkit.backup.ui.components.ShieldPlainGlyph
@@ -105,6 +106,7 @@ fun HomeScreen(
     onToggleType: (DataType, Boolean) -> Unit,
     onStartExport: () -> Unit,
     onOpenPermissions: () -> Unit,
+    onSaveCopy: () -> Unit,
 ) {
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
@@ -240,7 +242,7 @@ fun HomeScreen(
                 Spacer(Modifier.height(14.dp))
                 AnimatedContent(targetState = state.exportResult, label = "exportResult") { result ->
                     when (result) {
-                        is ExportResult.Success -> ExportSuccessCard(result)
+                        is ExportResult.Success -> ExportSuccessCard(result, onSaveCopy)
                         is ExportResult.Failure -> StatusCard(
                             title = "备份失败",
                             description = result.message,
@@ -564,7 +566,7 @@ private fun ExportProgressCard(stage: ExportStage?) {
 }
 
 @Composable
-private fun ExportSuccessCard(result: ExportResult.Success) {
+private fun ExportSuccessCard(result: ExportResult.Success, onSaveCopy: () -> Unit) {
     val info = result.info
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
@@ -632,6 +634,12 @@ private fun ExportSuccessCard(result: ExportResult.Success) {
                 }
             }
         }
+        Spacer(Modifier.height(12.dp))
+        SecondaryButton(
+            text = "另存到其他位置 / SD 卡",
+            onClick = onSaveCopy,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

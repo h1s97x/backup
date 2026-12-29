@@ -62,6 +62,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.zenkit.backup.domain.BackupPermissions
 import com.zenkit.backup.domain.DataType
+import com.zenkit.backup.domain.ExportResult
 import com.zenkit.backup.ui.components.BackupGlyph
 import com.zenkit.backup.ui.components.BackupMotion
 import com.zenkit.backup.ui.components.HistoryGlyph
@@ -92,7 +93,7 @@ fun BackupApp(viewModel: BackupViewModel) {
     val state by viewModel.state.collectAsState()
     val systemDark = isSystemInDarkTheme()
     val darkTheme = resolveDarkTheme(state.settings.themeMode, systemDark)
-    BackupTheme(darkTheme = darkTheme) {
+    BackupTheme(darkTheme = darkTheme, dynamicColor = state.settings.dynamicColor) {
         BackupContent(viewModel = viewModel, state = state, darkTheme = darkTheme)
     }
 }
@@ -142,6 +143,15 @@ private fun BackupContent(
             tab = MainTab.IMPORT
             showPermissions = false
             viewModel.inspectBackup(uri.toString())
+        }
+    }
+
+    // 「另存到其他位置 / SD 卡」：由系统文件选择器决定目标位置与文件名。
+    val createDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.saveExportCopy(uri.toString())
         }
     }
 
@@ -242,6 +252,11 @@ private fun BackupContent(
                                         }
                                     },
                                     onOpenPermissions = { showPermissions = true },
+                                    onSaveCopy = {
+                                        val name = (state.exportResult as? ExportResult.Success)?.info?.fileName
+                                            ?: "Backup.zenkitbak"
+                                        createDocumentLauncher.launch(name)
+                                    },
                                 )
 
                                 MainTab.IMPORT -> ImportScreen(
@@ -274,6 +289,7 @@ private fun BackupContent(
                                 MainTab.SETTINGS -> SettingsScreen(
                                     state = state,
                                     onThemeModeChange = viewModel::setThemeMode,
+                                    onDynamicColorChange = viewModel::setDynamicColor,
                                     onDefaultExportChange = viewModel::setDefaultExport,
                                     onOpenPermissions = { showPermissions = true },
                                 )

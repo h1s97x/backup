@@ -49,6 +49,8 @@ class BackupViewModelTest {
         var deleteResult: Boolean = true
         val renameCalls = mutableListOf<Pair<String, String>>()
         var renameResult: Boolean = true
+        val copyCalls = mutableListOf<Pair<String, String>>()
+        var copyResult: Boolean = true
 
         override fun isPermissionGranted(type: DataType): Boolean = type in granted
 
@@ -91,6 +93,11 @@ class BackupViewModelTest {
         override suspend fun renameBackup(id: String, newFileName: String): Boolean {
             renameCalls.add(id to newFileName)
             return renameResult
+        }
+
+        override suspend fun copyToUri(id: String, targetUri: String): Boolean {
+            copyCalls.add(id to targetUri)
+            return copyResult
         }
     }
 
@@ -180,6 +187,11 @@ class BackupViewModelTest {
         assertFalse(vm.state.value.selection.sms)
         assertTrue(vm.state.value.selection.isSelected(DataType.CONTACTS))
         assertEquals(savesAfterTheme + 1, store.saveCount)
+
+        vm.setDynamicColor(true)
+        assertTrue(store.settings.dynamicColor)
+        assertTrue(vm.state.value.settings.dynamicColor)
+        assertEquals(savesAfterTheme + 2, store.saveCount)
     }
 
     @Test
@@ -426,6 +438,33 @@ class BackupViewModelTest {
         gateway.deleteResult = false
         vm.deleteBackup(entry)
         assertTrue(vm.state.value.message!!.text.contains("删除失败"))
+    }
+
+    @Test
+    fun saveExportCopyFindsExportedEntryAndReportsResult() {
+        val gateway = FakeGateway().apply { granted.addAll(DataType.entries) }
+        gateway.history = listOf(
+            HistoryEntry("id-copy", "Backup_test.zenkitbak", 1_767_000_000_000, 2048, BackupCounts(contacts = 1), null),
+        )
+        val vm = viewModel(gateway)
+
+        // 尚未导出时不能另存
+        assertFalse(vm.saveExportCopy("content://sdcard/Backup_test.zenkitbak"))
+        assertTrue(gateway.copyCalls.isEmpty())
+        assertEquals("请先完成一次备份", vm.state.value.message?.text)
+
+        assertTrue(vm.startExport())
+        assertFalse(vm.saveExportCopy("  "))
+        assertTrue(gateway.copyCalls.isEmpty())
+
+        val target = "content://com.android.externalstorage.documents/document/sdcard%3ABackup_test.zenkitbak"
+        assertTrue(vm.saveExportCopy(target))
+        assertEquals(listOf("id-copy" to target), gateway.copyCalls)
+        assertEquals("已另存到所选位置：Backup_test.zenkitbak", vm.state.value.message?.text)
+
+        gateway.copyResult = false
+        assertTrue(vm.saveExportCopy(target))
+        assertEquals("另存失败，请重新选择保存位置", vm.state.value.message?.text)
     }
 
     @Test

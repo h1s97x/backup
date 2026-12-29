@@ -26,4 +26,7 @@ interface BackupFileStore {
 
     /** 重命名备份文件（仅改文件名，不改内容）；[newFileName] 需为合法的 .zenkitbak 名称。 */
     fun renameBackup(id: String, newFileName: String): Boolean
+
+    /** 把备份文件内容复制到系统文件选择器返回的 [targetUri]（如 SD 卡、下载目录）；失败返回 false。 */
+    fun copyToUri(id: String, targetUri: String): Boolean
 }

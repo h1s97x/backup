@@ -221,4 +221,19 @@ class AndroidBackupFileStore(context: Context) : BackupFileStore {
             false
         }
     }
+
+    override fun copyToUri(id: String, targetUri: String): Boolean {
+        return try {
+            val bytes = readBytes(id, BackupFormat.MAX_ARCHIVE_BYTES)
+            val out = contentResolver.openOutputStream(android.net.Uri.parse(targetUri), "wt")
+                ?: return false
+            out.use { stream ->
+                stream.write(bytes)
+                stream.flush()
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
 }

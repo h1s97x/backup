@@ -22,6 +22,9 @@ interface BackupGateway {
 
     /** 重命名历史中的备份文件（仅改文件名）；失败返回 false。 */
     suspend fun renameBackup(id: String, newFileName: String): Boolean
+
+    /** 把指定备份另存到系统文件选择器返回的目标 URI（SD 卡 / 下载目录等）；失败返回 false。 */
+    suspend fun copyToUri(id: String, targetUri: String): Boolean
 }
 
 interface SettingsStore {

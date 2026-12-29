@@ -26,6 +26,27 @@ class BackupSettingsCodecTest {
         assertEquals(true, settings.defaultSelection().sms)
         assertEquals(true, settings.defaultSelection().callLogs)
         assertEquals(true, settings.defaultSelection().calendar)
+        assertEquals(false, settings.dynamicColor)
+    }
+
+    @Test
+    fun dynamicColorPersistsAndLegacyPayloadDefaultsToOff() {
+        val kv = FakeKeyValueStore()
+        val store = PreferencesSettingsStore(kv)
+        val custom = BackupSettings(themeMode = ThemeMode.LIGHT, dynamicColor = true)
+        store.save(custom)
+        val loaded = store.load()
+        assertEquals(true, loaded.dynamicColor)
+        assertEquals(custom, loaded)
+
+        // 不含 dynamicColor 字段的旧版设置按关闭处理
+        val legacy = BackupSettingsCodec.decode(
+            """{"version":1,"theme":"DARK","defaultSms":false,"defaultCallLogs":true,"defaultCalendar":false}""",
+        )
+        assertEquals(ThemeMode.DARK, legacy.themeMode)
+        assertEquals(false, legacy.dynamicColor)
+        assertEquals(false, legacy.defaultSms)
+        assertEquals(false, BackupSettingsCodec.decode("""{"version":1,"dynamicColor":"yes"}""").dynamicColor)
     }
 
     @Test

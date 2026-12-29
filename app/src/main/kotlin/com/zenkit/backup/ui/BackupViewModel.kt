@@ -72,6 +72,11 @@ class BackupViewModel(
         updateSettings { it.copy(themeMode = mode) }
     }
 
+    /** 开关 Material You 动态取色（Android 12 以下由界面禁用，这里只负责持久化）。 */
+    fun setDynamicColor(enabled: Boolean) {
+        updateSettings { it.copy(dynamicColor = enabled) }
+    }
+
     fun setDefaultExport(type: DataType, enabled: Boolean) {
         if (type == DataType.CONTACTS) return
         updateSettings { settings ->
@@ -289,6 +294,30 @@ class BackupViewModel(
                 )
             }
             postMessage(formatRestoreMessage(summary))
+        }
+        return true
+    }
+
+    /** 把刚导出的备份另存到系统文件选择器选定的位置（如 SD 卡）；返回 false 表示无法提交。 */
+    fun saveExportCopy(targetUri: String): Boolean {
+        if (targetUri.isBlank()) return false
+        val info = (_state.value.exportResult as? ExportResult.Success)?.info
+        if (info == null) {
+            postMessage("请先完成一次备份")
+            return false
+        }
+        val entry = _state.value.history.firstOrNull { it.fileName == info.fileName }
+        if (entry == null) {
+            postMessage("未找到刚导出的备份文件，请在历史中确认后再试")
+            return false
+        }
+        workScope.launch {
+            val ok = try {
+                gateway.copyToUri(entry.id, targetUri)
+            } catch (_: Exception) {
+                false
+            }
+            postMessage(if (ok) "已另存到所选位置：${entry.fileName}" else "另存失败，请重新选择保存位置")
         }
         return true
     }

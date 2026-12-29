@@ -75,6 +75,12 @@ class AndroidBackupGatewayTest {
             files[id] = newFileName to current.second
             return true
         }
+        val copied = mutableListOf<Pair<String, String>>()
+        var copyResult: Boolean = true
+        override fun copyToUri(id: String, targetUri: String): Boolean {
+            copied.add(id to targetUri)
+            return copyResult && files.containsKey(id)
+        }
     }
 
     private class FakeRestorer : ContactRestorer {
@@ -266,6 +272,30 @@ class AndroidBackupGatewayTest {
         assertFalse(restorer.cancelProbe())
         cancelFlag = true
         assertTrue(restorer.cancelProbe())
+    }
+
+    @Test
+    fun copyToUriDelegatesAndGuardsBlankArguments() = runBlocking {
+        val store = FakeFileStore()
+        val gateway = gateway(store = store)
+        gateway.export(BackupSelection()) {}
+        val id = store.files.keys.single()
+
+        assertTrue(gateway.copyToUri(id, "content://com.android.externalstorage.documents/document/sdcard%3ABackup.zenkitbak"))
+        assertEquals(
+            listOf(id to "content://com.android.externalstorage.documents/document/sdcard%3ABackup.zenkitbak"),
+            store.copied,
+        )
+
+        // 空 id / 空目标地址直接拒绝，不触碰底层存储
+        assertFalse(gateway.copyToUri("", "content://target"))
+        assertFalse(gateway.copyToUri(id, "   "))
+        assertEquals(1, store.copied.size)
+
+        // 目标不存在或系统拒绝时返回 false
+        assertFalse(gateway.copyToUri("content://media/external/file/999", "content://target"))
+        store.copyResult = false
+        assertFalse(gateway.copyToUri(id, "content://target"))
     }
 
     @Test

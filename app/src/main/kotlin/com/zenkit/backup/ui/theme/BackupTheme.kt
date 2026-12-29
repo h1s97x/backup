@@ -1,11 +1,16 @@
 package com.zenkit.backup.ui.theme
 
+import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -13,6 +18,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -215,16 +221,40 @@ fun resolveDarkTheme(mode: ThemeMode, systemDark: Boolean): Boolean = when (mode
     ThemeMode.DARK -> true
 }
 
-/** 应用主题：暖橙主色 + 柔和灰底大圆角卡片，深色模式同源切换。 */
+/** 当前系统是否支持 Material You 动态取色（Android 12 / API 31 及以上）。 */
+val isDynamicColorAvailable: Boolean
+    get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+@RequiresApi(Build.VERSION_CODES.S)
+@Composable
+private fun dynamicScheme(darkTheme: Boolean): ColorScheme {
+    val context = LocalContext.current
+    return if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+}
+
+/** 应用主题：暖橙主色 + 柔和灰底大圆角卡片，深色模式同源切换；开启后可由系统壁纸动态取色。 */
 @Composable
 fun BackupTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val palette = if (darkTheme) DarkPalette else LightPalette
+    val useDynamic = dynamicColor && isDynamicColorAvailable
+    val scheme = if (useDynamic) dynamicScheme(darkTheme) else if (darkTheme) DarkColors else LightColors
+    val basePalette = if (darkTheme) DarkPalette else LightPalette
+    // 动态取色时，首页主视觉渐变与光晕跟随主色，其余语义色保持可读性不变。
+    val palette = if (useDynamic) {
+        basePalette.copy(
+            heroStart = scheme.primary,
+            heroEnd = scheme.secondary,
+            glow = scheme.primary.copy(alpha = if (darkTheme) 0.40f else 0.33f),
+        )
+    } else {
+        basePalette
+    }
     CompositionLocalProvider(LocalBackupPalette provides palette) {
         MaterialTheme(
-            colorScheme = if (darkTheme) DarkColors else LightColors,
+            colorScheme = scheme,
             shapes = BackupShapes,
             typography = BackupTypography,
             content = content,

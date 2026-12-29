@@ -187,6 +187,8 @@ data class BackupSettings(
     val defaultSms: Boolean = true,
     val defaultCallLogs: Boolean = true,
     val defaultCalendar: Boolean = true,
+    /** 是否启用 Material You 动态取色（需要 Android 12 及以上，默认关闭保持暖橙主题）。 */
+    val dynamicColor: Boolean = false,
 ) {
     fun defaultSelection(): BackupSelection = BackupSelection(defaultSms, defaultCallLogs, defaultCalendar)
 }

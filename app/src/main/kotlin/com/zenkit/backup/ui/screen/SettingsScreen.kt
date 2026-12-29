@@ -43,12 +43,14 @@ import com.zenkit.backup.ui.components.tappable
 import com.zenkit.backup.ui.label
 import com.zenkit.backup.ui.theme.BackupDesign
 import com.zenkit.backup.ui.theme.BackupSmallShape
+import com.zenkit.backup.ui.theme.isDynamicColorAvailable
 
-/** 设置页：主题模式、默认备份项、权限与存储说明、隐私与版本信息。 */
+/** 设置页：主题模式、动态取色、默认备份项、权限与存储说明、隐私与版本信息。 */
 @Composable
 fun SettingsScreen(
     state: BackupUiState,
     onThemeModeChange: (ThemeMode) -> Unit,
+    onDynamicColorChange: (Boolean) -> Unit,
     onDefaultExportChange: (DataType, Boolean) -> Unit,
     onOpenPermissions: () -> Unit,
 ) {
@@ -109,6 +111,20 @@ fun SettingsScreen(
                     selectedIndex = themeModes.indexOf(settings.themeMode),
                     onSelect = { onThemeModeChange(themeModes[it]) },
                 )
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider(color = palette.divider, thickness = 1.dp)
+                ToggleRow(
+                    title = "动态取色（Material You）",
+                    subtitle = if (isDynamicColorAvailable) {
+                        "跟随系统壁纸与配色方案生成主题色，关闭时使用暖橙主题"
+                    } else {
+                        "需要 Android 12 及以上系统，当前设备不支持"
+                    },
+                    checked = settings.dynamicColor && isDynamicColorAvailable,
+                    onCheckedChange = onDynamicColorChange,
+                    enabled = isDynamicColorAvailable,
+                )
+                Spacer(Modifier.height(4.dp))
             }
         }
 
