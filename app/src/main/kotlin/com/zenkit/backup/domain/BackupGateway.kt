@@ -11,6 +11,12 @@ interface BackupGateway {
     suspend fun inspect(id: String): InspectResult
 
     suspend fun restoreContacts(payload: BackupPayload): RestoreSummary
+
+    /** 删除历史中的备份文件；失败返回 false。 */
+    suspend fun deleteBackup(id: String): Boolean
+
+    /** 重命名历史中的备份文件（仅改文件名）；失败返回 false。 */
+    suspend fun renameBackup(id: String, newFileName: String): Boolean
 }
 
 interface SettingsStore {

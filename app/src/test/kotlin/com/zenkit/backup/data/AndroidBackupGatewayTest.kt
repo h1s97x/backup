@@ -65,6 +65,13 @@ class AndroidBackupGatewayTest {
         override fun readManifestBytes(id: String): ByteArray? =
             files[id]?.second?.let { BackupFormat.extractManifestBytes(it.inputStream()) }
         override fun resolveFileName(id: String): String = files[id]?.first ?: "undefined.zenkitbak"
+        override fun deleteBackup(id: String): Boolean = files.remove(id) != null
+        override fun renameBackup(id: String, newFileName: String): Boolean {
+            val current = files[id] ?: return false
+            if (files.values.any { it.first == newFileName }) return false
+            files[id] = newFileName to current.second
+            return true
+        }
     }
 
     private class FakeRestorer : ContactRestorer {
@@ -218,6 +225,29 @@ class AndroidBackupGatewayTest {
         assertEquals(0, denied.succeeded)
         assertEquals(2, denied.failed)
         assertEquals(0, gateway.restoreContacts(BackupPayload()).total)
+    }
+
+    @Test
+    fun renameAndDeleteDelegateToFileStore() = runBlocking {
+        val store = FakeFileStore()
+        val gateway = gateway(store = store)
+        val info = (gateway.export(BackupSelection()) {} as ExportResult.Success).info
+        val id = store.files.keys.single()
+
+        assertTrue(gateway.renameBackup(id, "我的备份"))
+        assertEquals("我的备份.zenkitbak", store.files[id]!!.first)
+        // 非法文件名被拒绝，不触碰底层文件
+        assertTrue(!gateway.renameBackup(id, "   "))
+        assertEquals("我的备份.zenkitbak", store.files[id]!!.first)
+        assertEquals(info.fileName, BackupFiles.generateFileName(1_767_000_000_000L))
+
+        // 重命名后的文件仍可通过清单读取并校验
+        assertEquals("我的备份.zenkitbak", gateway.listHistory().single().fileName)
+
+        assertTrue(gateway.deleteBackup(id))
+        assertTrue(store.files.isEmpty())
+        assertTrue(!gateway.deleteBackup(id))
+        assertTrue(gateway.listHistory().isEmpty())
     }
 
     @Test

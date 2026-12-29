@@ -161,6 +161,23 @@ class AndroidBackupGateway(
         }
     }
 
+    override suspend fun deleteBackup(id: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            fileStore.deleteBackup(id)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    override suspend fun renameBackup(id: String, newFileName: String): Boolean = withContext(Dispatchers.IO) {
+        val normalized = BackupFiles.normalizeBackupFileName(newFileName) ?: return@withContext false
+        try {
+            fileStore.renameBackup(id, normalized)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun permissionLabel(type: DataType): String = when (type) {
         DataType.CONTACTS -> "通讯录"
         DataType.SMS -> "短信"

@@ -39,6 +39,10 @@ class BackupViewModelTest {
         var inspectResult: InspectResult = InspectResult.Failure("找不到备份文件")
         val restoreCalls = mutableListOf<BackupPayload>()
         var restoreResult: RestoreSummary = RestoreSummary(1, 1, 0)
+        val deleteCalls = mutableListOf<String>()
+        var deleteResult: Boolean = true
+        val renameCalls = mutableListOf<Pair<String, String>>()
+        var renameResult: Boolean = true
 
         override fun isPermissionGranted(type: DataType): Boolean = type in granted
 
@@ -64,6 +68,16 @@ class BackupViewModelTest {
         override suspend fun restoreContacts(payload: BackupPayload): RestoreSummary {
             restoreCalls.add(payload)
             return restoreResult
+        }
+
+        override suspend fun deleteBackup(id: String): Boolean {
+            deleteCalls.add(id)
+            return deleteResult
+        }
+
+        override suspend fun renameBackup(id: String, newFileName: String): Boolean {
+            renameCalls.add(id to newFileName)
+            return renameResult
         }
     }
 
@@ -279,6 +293,49 @@ class BackupViewModelTest {
 
         vm.inspectBackup("")
         assertNotNull(vm.state.value.importPreview)
+    }
+
+    @Test
+    fun renameBackupValidatesInputAndRefreshesHistory() {
+        val gateway = FakeGateway()
+        val vm = viewModel(gateway)
+        val entry = HistoryEntry("id-1", "Backup_a.zenkitbak", 1L, 10L, BackupCounts(contacts = 1), null)
+
+        assertFalse(vm.renameBackup(entry, "   "))
+        assertTrue(gateway.renameCalls.isEmpty())
+        assertTrue(vm.state.value.message!!.text.contains("文件名无效"))
+
+        assertFalse(vm.renameBackup(entry, "Backup_a.zenkitbak"))
+        assertTrue(gateway.renameCalls.isEmpty())
+        assertEquals("文件名未变化", vm.state.value.message?.text)
+
+        gateway.history = listOf(HistoryEntry("id-1", "周末备份.zenkitbak", 1L, 10L, BackupCounts(contacts = 1), null))
+        assertTrue(vm.renameBackup(entry, " 周末备份 "))
+        assertEquals(listOf("id-1" to "周末备份.zenkitbak"), gateway.renameCalls)
+        assertEquals("已重命名为：周末备份.zenkitbak", vm.state.value.message?.text)
+        assertEquals("周末备份.zenkitbak", vm.state.value.history.single().fileName)
+
+        gateway.renameResult = false
+        assertTrue(vm.renameBackup(entry, "另一个名字"))
+        assertTrue(vm.state.value.message!!.text.contains("重命名失败"))
+    }
+
+    @Test
+    fun deleteBackupRefreshesHistoryAndReportsResult() {
+        val gateway = FakeGateway()
+        val vm = viewModel(gateway)
+        val entry = HistoryEntry("id-2", "Backup_b.zenkitbak", 1L, 10L, BackupCounts(contacts = 1), null)
+        gateway.history = listOf(entry)
+
+        vm.deleteBackup(entry)
+        assertEquals(listOf("id-2"), gateway.deleteCalls)
+        assertEquals("已删除：Backup_b.zenkitbak", vm.state.value.message?.text)
+        assertEquals(1, vm.state.value.history.size)
+        assertFalse(vm.state.value.historyLoading)
+
+        gateway.deleteResult = false
+        vm.deleteBackup(entry)
+        assertTrue(vm.state.value.message!!.text.contains("删除失败"))
     }
 
     @Test

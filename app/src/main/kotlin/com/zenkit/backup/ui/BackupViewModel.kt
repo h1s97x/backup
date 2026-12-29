@@ -5,10 +5,12 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.zenkit.backup.domain.BackupFiles
 import com.zenkit.backup.domain.BackupGateway
 import com.zenkit.backup.domain.BackupSettings
 import com.zenkit.backup.domain.DataType
 import com.zenkit.backup.domain.ExportResult
+import com.zenkit.backup.domain.HistoryEntry
 import com.zenkit.backup.domain.InspectResult
 import com.zenkit.backup.domain.RestoreSummary
 import com.zenkit.backup.domain.SettingsStore
@@ -127,6 +129,50 @@ class BackupViewModel(
                 emptyList()
             }
             _state.update { it.copy(history = history, historyLoading = false) }
+        }
+    }
+
+    /** 重命名历史备份（仅改文件名）。返回 false 表示未提交（输入无效或名称未变化）。 */
+    fun renameBackup(entry: HistoryEntry, input: String): Boolean {
+        val normalized = BackupFiles.normalizeBackupFileName(input)
+        if (normalized == null) {
+            postMessage("文件名无效，请输入中文、字母或数字")
+            return false
+        }
+        if (normalized == entry.fileName) {
+            postMessage("文件名未变化")
+            return false
+        }
+        workScope.launch {
+            val ok = try {
+                gateway.renameBackup(entry.id, normalized)
+            } catch (_: Exception) {
+                false
+            }
+            if (ok) {
+                postMessage("已重命名为：$normalized")
+                refreshHistory()
+            } else {
+                postMessage("重命名失败，请检查是否已有同名备份后重试")
+            }
+        }
+        return true
+    }
+
+    /** 删除历史备份文件（不影响系统里的原始数据）。 */
+    fun deleteBackup(entry: HistoryEntry) {
+        workScope.launch {
+            val ok = try {
+                gateway.deleteBackup(entry.id)
+            } catch (_: Exception) {
+                false
+            }
+            if (ok) {
+                postMessage("已删除：${entry.fileName}")
+                refreshHistory()
+            } else {
+                postMessage("删除失败，请稍后重试")
+            }
         }
     }
 

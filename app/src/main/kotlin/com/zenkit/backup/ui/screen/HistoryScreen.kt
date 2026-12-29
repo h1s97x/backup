@@ -21,15 +21,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -53,6 +60,7 @@ import com.zenkit.backup.ui.components.SectionLabel
 import com.zenkit.backup.ui.components.ShimmerBox
 import com.zenkit.backup.ui.components.contentSwitchTransition
 import com.zenkit.backup.ui.components.staggeredAppear
+import com.zenkit.backup.ui.components.tappable
 import com.zenkit.backup.ui.theme.BackupDesign
 import com.zenkit.backup.ui.theme.BackupPillShape
 import com.zenkit.backup.ui.theme.BackupSmallShape
@@ -63,10 +71,14 @@ fun HistoryScreen(
     state: BackupUiState,
     onRefresh: () -> Unit,
     onOpenBackup: (String) -> Unit,
+    onRenameBackup: (HistoryEntry, String) -> Unit,
+    onDeleteBackup: (HistoryEntry) -> Unit,
     onStartBackup: () -> Unit,
 ) {
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
+    var renameTarget by remember { mutableStateOf<HistoryEntry?>(null) }
+    var deleteTarget by remember { mutableStateOf<HistoryEntry?>(null) }
     val spin by rememberInfiniteTransition(label = "refreshSpin").animateFloat(
         initialValue = 0f,
         targetValue = 360f,
@@ -137,6 +149,8 @@ fun HistoryScreen(
                         HistoryCard(
                             entry = entry,
                             onClick = { onOpenBackup(entry.id) },
+                            onRename = { renameTarget = entry },
+                            onDelete = { deleteTarget = entry },
                             modifier = Modifier.staggeredAppear(
                                 index = index,
                                 key = entry.id,
@@ -146,7 +160,7 @@ fun HistoryScreen(
                     }
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "点击任一备份可进入导入页，重新校验并恢复联系人。",
+                        text = "点击任一备份可进入导入页，重新校验并恢复联系人；也可以重命名或删除备份文件。",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.mutedText,
                         modifier = Modifier.padding(horizontal = 4.dp),
@@ -157,6 +171,134 @@ fun HistoryScreen(
 
         Spacer(Modifier.height(24.dp))
     }
+
+    renameTarget?.let { target ->
+        RenameBackupDialog(
+            entry = target,
+            onDismiss = { renameTarget = null },
+            onConfirm = { newName ->
+                renameTarget = null
+                onRenameBackup(target, newName)
+            },
+        )
+    }
+    deleteTarget?.let { target ->
+        DeleteBackupDialog(
+            entry = target,
+            onDismiss = { deleteTarget = null },
+            onConfirm = {
+                deleteTarget = null
+                onDeleteBackup(target)
+            },
+        )
+    }
+}
+
+/** 重命名确认对话框：先确认新文件名，再真正修改备份文件名（不改动备份内容）。 */
+@Composable
+private fun RenameBackupDialog(
+    entry: HistoryEntry,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    val palette = BackupDesign.palette
+    var input by remember(entry.id) { mutableStateOf(entry.fileName) }
+    val normalized = BackupFiles.normalizeBackupFileName(input)
+    val valid = normalized != null && normalized != entry.fileName
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.card,
+        title = {
+            Text(
+                text = "重命名备份",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
+        text = {
+            Column {
+                Text(
+                    text = "原文件名：${entry.fileName}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("新文件名") },
+                    supportingText = {
+                        Text(
+                            text = when {
+                                normalized == null -> "请输入有效的文件名"
+                                normalized == entry.fileName -> "文件名未变化"
+                                else -> "确认后保存为：$normalized"
+                            },
+                        )
+                    },
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "确认后才会修改文件名，仅改名称，不会改动备份内容。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { normalized?.let(onConfirm) },
+                enabled = valid,
+            ) {
+                Text("确认重命名")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        },
+    )
+}
+
+/** 删除确认对话框：删除后无法恢复，提醒只删除本机备份文件。 */
+@Composable
+private fun DeleteBackupDialog(
+    entry: HistoryEntry,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val palette = BackupDesign.palette
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.card,
+        title = {
+            Text(
+                text = "删除这个备份？",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
+        text = {
+            Text(
+                text = "将删除「${entry.fileName}」。仅删除本机备份文件，不会影响手机里的联系人、短信等原始数据；删除后无法恢复。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.mutedText,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text("删除", color = palette.dangerContent)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        },
+    )
 }
 
 /** 读取历史时的骨架占位：保留状态文字，并用三行流光占位预演列表结构。 */
@@ -273,6 +415,8 @@ private fun EmptyHistoryCard(onStartBackup: () -> Unit) {
 private fun HistoryCard(
     entry: HistoryEntry,
     onClick: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = BackupDesign.palette
@@ -348,7 +492,49 @@ private fun HistoryCard(
                 tint = palette.mutedText,
             )
         }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            HistoryActionChip(
+                text = "重命名",
+                contentColor = colors.onSurfaceVariant,
+                containerColor = palette.chipBackground,
+                onClick = onRename,
+            )
+            HistoryActionChip(
+                text = "删除",
+                contentColor = palette.dangerContent,
+                containerColor = palette.dangerContainer,
+                onClick = onDelete,
+            )
+        }
     }
+}
+
+@Composable
+private fun HistoryActionChip(
+    text: String,
+    contentColor: Color,
+    containerColor: Color,
+    onClick: () -> Unit,
+) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.Medium,
+        color = contentColor,
+        modifier = Modifier
+            .tappable(
+                onClick = onClick,
+                shape = BackupPillShape,
+                backgroundColor = containerColor,
+                pressedScale = 0.94f,
+            )
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+    )
 }
 
 @Composable

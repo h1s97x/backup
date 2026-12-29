@@ -24,7 +24,26 @@ object BackupFiles {
 
     /** 新旧命名的 .zenkitbak 都视为备份文件（旧版备份文件名为 ZenKitBackup_*.zenkitbak）。 */
     fun isBackupFileName(name: String): Boolean =
-        name.endsWith(EXTENSION, ignoreCase = true) && !name.startsWith(".")
+        name.lowercase(Locale.ROOT).endsWith(EXTENSION) && !name.startsWith(".")
+
+    private val ILLEGAL_FILE_CHARS = Regex("[\\\\/:*?\"<>|\\p{Cntrl}]")
+
+    /**
+     * 规范化用户输入的重命名：去掉首尾空白、替换路径分隔符与非法字符，自动补全 .zenkitbak 扩展名。
+     * 输入为空、仅含点号或清洗后无有效名称时返回 null。
+     */
+    fun normalizeBackupFileName(input: String, maxBaseLength: Int = 80): String? {
+        val cleaned = input.trim().replace(ILLEGAL_FILE_CHARS, "_").trim('.', ' ')
+        if (cleaned.isEmpty()) return null
+        val base = if (cleaned.lowercase(Locale.ROOT).endsWith(EXTENSION)) {
+            cleaned.dropLast(EXTENSION.length)
+        } else {
+            cleaned
+        }
+        val trimmed = base.trim().trimEnd('.').take(maxBaseLength).trim()
+        if (trimmed.isEmpty() || trimmed == "." || trimmed == "..") return null
+        return trimmed + EXTENSION
+    }
 
     fun formatSize(bytes: Long): String {
         if (bytes < 1024L) return "$bytes B"

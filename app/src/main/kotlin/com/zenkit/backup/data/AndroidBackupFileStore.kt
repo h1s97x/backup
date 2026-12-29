@@ -3,6 +3,7 @@ package com.zenkit.backup.data
 import android.content.Context
 import android.os.Build
 import android.os.Environment
+import com.zenkit.backup.domain.BackupFiles
 import com.zenkit.backup.domain.BackupFormat
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -184,5 +185,40 @@ class AndroidBackupFileStore(context: Context) : BackupFileStore {
             return "备份文件.zenkitbak"
         }
         return File(id).name.ifBlank { "备份文件.zenkitbak" }
+    }
+
+    override fun deleteBackup(id: String): Boolean {
+        return try {
+            if (id.startsWith("content://")) {
+                contentResolver.delete(android.net.Uri.parse(id), null, null) > 0
+            } else {
+                val file = File(id)
+                file.exists() && file.delete()
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    override fun renameBackup(id: String, newFileName: String): Boolean {
+        if (!BackupFiles.isBackupFileName(newFileName)) return false
+        return try {
+            if (id.startsWith("content://")) {
+                if (resolveFileName(id) == newFileName) return true
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, newFileName)
+                }
+                contentResolver.update(android.net.Uri.parse(id), values, null, null) > 0
+            } else {
+                val file = File(id)
+                if (!file.exists()) return false
+                if (file.name == newFileName) return true
+                val target = File(file.parentFile, newFileName)
+                if (target.exists()) return false
+                file.renameTo(target)
+            }
+        } catch (_: Exception) {
+            false
+        }
     }
 }

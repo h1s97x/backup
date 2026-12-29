@@ -265,4 +265,17 @@ class BackupFormatTest {
         assertTrue(!BackupFiles.isBackupFileName(".hidden.zenkitbak"))
         assertTrue(!BackupFiles.isBackupFileName("notes.txt"))
     }
+
+    @Test
+    fun normalizeRenameInputSanitizesAndAppendsExtension() {
+        assertEquals("周末备份.zenkitbak", BackupFiles.normalizeBackupFileName(" 周末备份 "))
+        assertEquals("已有后缀.zenkitbak", BackupFiles.normalizeBackupFileName("已有后缀.zenkitbak"))
+        assertEquals("已有后缀.zenkitbak", BackupFiles.normalizeBackupFileName("已有后缀.ZENKIBAK"))
+        assertEquals("a_b.zenkitbak", BackupFiles.normalizeBackupFileName("a/b"))
+        assertEquals("a_b.zenkitbak", BackupFiles.normalizeBackupFileName("a\\b"))
+        assertNull(BackupFiles.normalizeBackupFileName(""))
+        assertNull(BackupFiles.normalizeBackupFileName("   "))
+        assertNull(BackupFiles.normalizeBackupFileName("..."))
+        assertEquals(80 + BackupFiles.EXTENSION.length, BackupFiles.normalizeBackupFileName("x".repeat(200))!!.length)
+    }
 }

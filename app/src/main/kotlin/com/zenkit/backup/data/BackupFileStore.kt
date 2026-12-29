@@ -20,4 +20,10 @@ interface BackupFileStore {
     fun readManifestBytes(id: String): ByteArray?
 
     fun resolveFileName(id: String): String
+
+    /** 删除指定备份文件；文件不存在或系统拒绝时返回 false。 */
+    fun deleteBackup(id: String): Boolean
+
+    /** 重命名备份文件（仅改文件名，不改内容）；[newFileName] 需为合法的 .zenkitbak 名称。 */
+    fun renameBackup(id: String, newFileName: String): Boolean
 }
