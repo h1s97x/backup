@@ -5,7 +5,14 @@
 ## [未发布]
 
 ### 变更
+- 界面按 ZenKit v2（ColorOS 风格）标准升级：补全语义色与分层容器色板（浅色 / 深色）、卡片 24dp / 行 20dp / 标签 12dp / 胶囊 999dp 圆角、系统栏透明与冷启动窗口底色（`values` / `values-night` 资源）；统一按压回弹弹簧、触感反馈与点击热区（`tappable`），列表与卡片错峰入场（`staggeredAppear`），标签切换按方向滑动淡入，导入 / 历史 / 权限页内容切换统一淡入放大过渡，底部导航改为悬浮圆角胶囊。
+- 首页、导入、历史、设置与权限引导页补齐骨架屏加载态（导入校验、历史读取）、流光进度条、数字滚动统计与恢复结果三联统计；固定高度按钮与分段控件随系统字体缩放适度增高（上限 1.5 倍）。
+- 联系人恢复新增去重：按规范化姓名与号码判断，本机已存在及本批次已恢复的联系人会跳过而不重复写入（号码重合即视为同一联系人；姓名仅在至少一侧无号码时参与比较），只跳过不合并、不覆盖；`RestoreSummary` 新增 `skipped`，恢复提示与导入结果卡片展示新增 / 跳过 / 失败三项统计。
 - 启动图标接入 ZenKit v2 图标包 `backup` 正式资产（胡桃棕 #96663C，圆润云朵剪影 + 向上箭头镂空）：432×432 自适应前景 / 背景 PNG（`mipmap-xxxhdpi`）、五档密度 `ic_launcher.png` / `ic_launcher_round.png` 兜底与 `mipmap-anydpi-v26` 自适应配置，移除原有占位矢量 drawable；设置页「应用图标」说明同步更新；图标包未提供 monochrome 单色层，未接入 API 33+ 主题图标。
+
+### 验证
+- JVM 单元测试 56 项全部通过（新增 `ContactDedupeTest` 10 项、`UiMetricsTest` 4 项，并补充恢复去重的 ViewModel 与网关用例），`:app:assembleDebug` 构建成功。
+- 界面改版本轮未做上机 / 模拟器实测，视觉与动效验收留待统一安排；上一轮 MVP 实测见 [docs/emulator-verification.md](docs/emulator-verification.md)。
 
 ### 计划
 - 详情见 [TODO.md](TODO.md)。
