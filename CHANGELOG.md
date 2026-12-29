@@ -14,9 +14,10 @@
 - 备份历史支持重命名与删除：历史卡片新增「重命名」「删除」操作与二次确认对话框；重命名自动清洗非法字符并补全 `.zenkitbak` 后缀，重名或无效输入给出明确提示；删除仅移除本机备份文件，不影响系统里的原始数据；MediaStore 与旧版目录文件均支持。
 - 用户可见的备份目录与文件名去掉 ZenKit 前缀：新备份写入 `Documents/Backup/`、文件名前缀 `Backup_`；旧版 `Documents/ZenKitBackup/` 目录与 `ZenKitBackup_*.zenkitbak` 文件继续被列出并可正常读取恢复。
 - 启动图标接入 ZenKit v2 图标包 `backup` 正式资产（胡桃棕 #96663C，圆润云朵剪影 + 向上箭头镂空）：432×432 自适应前景 / 背景 PNG（`mipmap-xxxhdpi`）、五档密度 `ic_launcher.png` / `ic_launcher_round.png` 兜底与 `mipmap-anydpi-v26` 自适应配置，移除原有占位矢量 drawable；设置页「应用图标」说明同步更新；图标包未提供 monochrome 单色层，未接入 API 33+ 主题图标。
+- 健壮性修复：恢复联系人进行中时拦截导入校验与清除选择并提示，避免清掉当前进度与结果；导入校验与历史刷新增加请求代次，连续选择多个文件或并发刷新时只采纳最后一次请求的结果，较早的慢请求不会覆盖新状态；「另存到其他位置」在历史缓存未刷新时主动重新拉取定位刚导出的文件，找不到或异常时给出明确提示；取消恢复提示的未处理条数做不小于 0 的保护。
 
 ### 验证
-- 本轮已完成验证：JVM 单元测试 72 项全部通过（`AndroidBackupGatewayTest` 10、`BackupSettingsCodecTest` 4、`BackupFormatTest` 16、`ContactDedupeTest` 12、`MiniJsonTest` 4、`VCardCodecTest` 7、`BackupViewModelTest` 15、`UiMetricsTest` 4），`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均成功。
+- 本轮已完成验证：JVM 单元测试 79 项全部通过（`AndroidBackupGatewayTest` 10、`BackupSettingsCodecTest` 4、`BackupFormatTest` 16、`ContactDedupeTest` 12、`MiniJsonTest` 4、`VCardCodecTest` 7、`BackupViewModelTest` 22、`UiMetricsTest` 4），`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均成功。
 - 上一轮的目录 / 文件名去前缀与历史重命名 / 删除改动已补跑验证：2 项大小写后缀用例失败系测试字面量把 `.zenkitbak` 误写为 `.zenkibak`，修正测试后 61 项通过并单独提交修复。
 - 界面改版、动态取色与 SAF 另存等新改动未做上机 / 模拟器实测，视觉、动效与系统文件选择器交互验收留待统一安排；上一轮 MVP 实测见 [docs/emulator-verification.md](docs/emulator-verification.md)。
 
