@@ -2,6 +2,7 @@ package com.zenkit.backup.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -11,12 +12,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,37 +39,65 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.zenkit.backup.ui.scaledHeightDp
 import com.zenkit.backup.ui.theme.BackupCardShape
 import com.zenkit.backup.ui.theme.BackupDesign
 import com.zenkit.backup.ui.theme.BackupPillShape
 import com.zenkit.backup.ui.theme.BackupSmallShape
 
-/** 白色 / 深色大圆角卡片，统一圆角、描边与内边距。 */
+/**
+ * 白色 / 深色大圆角卡片，统一圆角、描边与内边距（去投影，靠 tonal 层次 + 1dp 发丝描边分层）。
+ * 传入 [onClick] 时整卡可点：按压缩放覆盖背景与描边、带水波纹与触感反馈。
+ */
 @Composable
 fun BackupCard(
     modifier: Modifier = Modifier,
     contentPadding: Dp = 16.dp,
+    onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = BackupDesign.palette
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = BackupCardShape,
-        color = palette.card,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, palette.cardBorder),
-        shadowElevation = if (palette.isDark) 0.dp else 1.dp,
-    ) {
-        Column(modifier = Modifier.padding(contentPadding), content = content)
+    val border = BorderStroke(1.dp, palette.cardBorder)
+    if (onClick != null) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .tappable(
+                    onClick = onClick,
+                    shape = BackupCardShape,
+                    backgroundColor = palette.card,
+                    pressedScale = 0.975f,
+                    border = border,
+                    shadowElevation = if (palette.isDark) 0.dp else 1.dp,
+                )
+                .padding(contentPadding),
+            content = content,
+        )
+    } else {
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            shape = BackupCardShape,
+            color = palette.card,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = border,
+            shadowElevation = 0.dp,
+        ) {
+            Column(modifier = Modifier.padding(contentPadding), content = content)
+        }
     }
 }
 
@@ -78,38 +111,26 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** 圆底图标按钮（返回、刷新等）。 */
+/** 圆底图标按钮（返回、刷新等）：48dp 触控热区 + 按压缩放回弹 + 触感反馈。 */
 @Composable
 fun CircleIconButton(
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    size: Dp = 44.dp,
     icon: @Composable (Color) -> Unit,
 ) {
     val palette = BackupDesign.palette
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.93f else 1f,
-        animationSpec = spring(dampingRatio = 0.55f, stiffness = 700f),
-        label = "circleButtonScale",
-    )
     Box(
         modifier = modifier
-            .size(size)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(CircleShape)
-            .background(palette.card)
-            .border(1.dp, palette.cardBorder, CircleShape)
-            .clickable(
-                interactionSource = interaction,
-                indication = ripple(),
-                role = Role.Button,
+            .size(48.dp)
+            .tappable(
                 onClick = onClick,
+                shape = CircleShape,
+                backgroundColor = palette.card,
+                pressedScale = 0.9f,
+                border = BorderStroke(1.dp, palette.cardBorder),
+                role = Role.Button,
+                onClickLabel = contentDescription,
             )
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
@@ -118,7 +139,7 @@ fun CircleIconButton(
     }
 }
 
-/** 分段选择器：内槽 + 主色选中块（颜色过渡动画）。 */
+/** 分段选择器：内槽 + 弹性滑动的胶囊选中指示器（颜色过渡 + 触感反馈）。 */
 @Composable
 fun SegmentedControl(
     options: List<String>,
@@ -128,50 +149,67 @@ fun SegmentedControl(
 ) {
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
-    Row(
+    val fontScale = LocalDensity.current.fontScale
+    val barHeight = scaledHeightDp(42, fontScale)
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .clip(BackupSmallShape)
+            .height(barHeight.dp)
+            .clip(BackupPillShape)
             .background(palette.innerTile)
             .padding(3.dp),
     ) {
-        options.forEachIndexed { index, label ->
-            val selected = index == selectedIndex
-            val background by animateColorAsState(
-                targetValue = if (selected) colors.primary else Color.Transparent,
-                animationSpec = tween(180),
-                label = "segmentBackground",
-            )
-            val contentColor by animateColorAsState(
-                targetValue = if (selected) colors.onPrimary else palette.mutedText,
-                animationSpec = tween(180),
-                label = "segmentContent",
-            )
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(40.dp)
-                    .clip(BackupSmallShape)
-                    .background(background)
-                    .clickable(role = Role.Tab) {
-                        if (!selected) onSelect(index)
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = contentColor,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
+        val count = options.size.coerceAtLeast(1)
+        val itemWidth = maxWidth / count
+        val offset by androidx.compose.animation.core.animateDpAsState(
+            targetValue = itemWidth * selectedIndex.coerceIn(0, count - 1),
+            animationSpec = spring(dampingRatio = 0.82f, stiffness = 520f),
+            label = "segmentIndicatorOffset",
+        )
+        Box(
+            modifier = Modifier
+                .offset(x = offset)
+                .width(itemWidth)
+                .fillMaxHeight()
+                .clip(BackupPillShape)
+                .background(colors.primary),
+        )
+        Row(modifier = Modifier.fillMaxSize()) {
+            options.forEachIndexed { index, label ->
+                val selected = index == selectedIndex
+                val contentColor by animateColorAsState(
+                    targetValue = if (selected) colors.onPrimary else palette.mutedText,
+                    animationSpec = tween(200),
+                    label = "segmentContent",
                 )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .tappable(
+                            onClick = { if (!selected) onSelect(index) },
+                            shape = BackupPillShape,
+                            pressedScale = 0.95f,
+                            role = Role.Tab,
+                            selected = selected,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = contentColor,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }
 }
 
-/** 开关行：整行可点，右侧 Switch 同步。 */
+/** 开关行：整行可点，右侧 Switch 同步；带按压缩放、水波纹与触感反馈。 */
 @Composable
 fun ToggleRow(
     title: String,
@@ -186,7 +224,13 @@ fun ToggleRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled, role = Role.Switch) { onCheckedChange(!checked) }
+            .tappable(
+                onClick = { onCheckedChange(!checked) },
+                enabled = enabled,
+                pressedScale = 0.99f,
+                role = Role.Switch,
+                toggle = androidx.compose.ui.state.ToggleableState(checked),
+            )
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -256,7 +300,7 @@ enum class StatusTone {
     INFO,
 }
 
-/** 状态提示条：成功 / 警告 / 失败 / 普通信息。 */
+/** 状态提示条：成功 / 警告 / 失败 / 普通信息（换色时平滑过渡）。 */
 @Composable
 fun StatusCard(
     title: String,
@@ -266,26 +310,28 @@ fun StatusCard(
 ) {
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
-    val container: Color
-    val content: Color
+    val targetContainer: Color
+    val targetContent: Color
     when (tone) {
         StatusTone.SUCCESS -> {
-            container = palette.successContainer
-            content = palette.successContent
+            targetContainer = palette.successContainer
+            targetContent = palette.successContent
         }
         StatusTone.WARNING -> {
-            container = palette.warningContainer
-            content = palette.warningContent
+            targetContainer = palette.warningContainer
+            targetContent = palette.warningContent
         }
         StatusTone.ERROR -> {
-            container = palette.dangerContainer
-            content = palette.dangerContent
+            targetContainer = palette.dangerContainer
+            targetContent = palette.dangerContent
         }
         StatusTone.INFO -> {
-            container = colors.primaryContainer
-            content = colors.onPrimaryContainer
+            targetContainer = colors.primaryContainer
+            targetContent = colors.onPrimaryContainer
         }
     }
+    val container by animateColorAsState(targetContainer, tween(220), label = "statusContainer")
+    val content by animateColorAsState(targetContent, tween(220), label = "statusContent")
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -354,7 +400,7 @@ fun BadgeChip(
     )
 }
 
-/** 主操作大按钮：橙色渐变胶囊 + 按压缩放。 */
+/** 主操作大按钮：橙色渐变胶囊 + 按压缩放回弹 + 触感反馈，高度随系统字体缩放。 */
 @Composable
 fun PrimaryButton(
     text: String,
@@ -366,15 +412,18 @@ fun PrimaryButton(
     val palette = BackupDesign.palette
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val haptics = LocalHapticFeedback.current
     val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.97f else 1f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 650f),
+        targetValue = if (pressed && enabled) 0.96f else 1f,
+        animationSpec = BackupMotion.pressSpring,
         label = "primaryButtonScale",
     )
+    val fontScale = LocalDensity.current.fontScale
+    val buttonHeight = scaledHeightDp(54, fontScale)
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(54.dp)
+            .height(buttonHeight.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -383,18 +432,23 @@ fun PrimaryButton(
             .clip(BackupPillShape)
             .background(
                 if (enabled) {
-                    androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(palette.heroStart, palette.heroEnd))
+                    Brush.horizontalGradient(listOf(palette.heroStart, palette.heroEnd))
                 } else {
-                    androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(palette.mutedText, palette.mutedText))
+                    Brush.horizontalGradient(listOf(palette.mutedText, palette.mutedText))
                 },
             )
+            .then(if (enabled) Modifier.shimmerSweep(tint = Color.White, maxAlpha = 0.14f) else Modifier)
             .clickable(
                 enabled = enabled && !loading,
                 interactionSource = interaction,
                 indication = ripple(color = Color.White),
                 role = Role.Button,
-                onClick = onClick,
-            ),
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+            )
+            .padding(horizontal = 20.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -417,7 +471,7 @@ fun PrimaryButton(
     }
 }
 
-/** 次级按钮：描边胶囊，适合“前往系统设置 / 再次授权”等辅助动作。 */
+/** 次级按钮：描边胶囊，适合“前往系统设置 / 再次授权”等辅助动作；48dp 触控高度 + 按压回弹。 */
 @Composable
 fun SecondaryButton(
     text: String,
@@ -429,14 +483,17 @@ fun SecondaryButton(
     val colors = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val haptics = LocalHapticFeedback.current
     val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.97f else 1f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 650f),
+        targetValue = if (pressed && enabled) 0.96f else 1f,
+        animationSpec = BackupMotion.pressSpring,
         label = "secondaryButtonScale",
     )
+    val fontScale = LocalDensity.current.fontScale
+    val buttonHeight = scaledHeightDp(48, fontScale)
     Box(
         modifier = modifier
-            .height(46.dp)
+            .height(buttonHeight.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -450,7 +507,10 @@ fun SecondaryButton(
                 interactionSource = interaction,
                 indication = ripple(),
                 role = Role.Button,
-                onClick = onClick,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
             )
             .padding(horizontal = 18.dp),
         contentAlignment = Alignment.Center,
@@ -464,4 +524,26 @@ fun SecondaryButton(
             maxLines = 1,
         )
     }
+}
+
+/** 统计数字滚动：数值变化时从旧值平滑滚到新值，首次出现从 0 递增。 */
+@Composable
+fun AnimatedCount(
+    value: Int,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+    suffix: String = "",
+) {
+    val animated by animateIntAsState(
+        targetValue = value,
+        animationSpec = tween(durationMillis = 520, easing = BackupMotion.enterEasing),
+        label = "animatedCount",
+    )
+    Text(
+        text = "$animated$suffix",
+        style = style,
+        color = color,
+        modifier = modifier,
+    )
 }

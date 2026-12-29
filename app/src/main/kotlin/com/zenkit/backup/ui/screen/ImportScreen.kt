@@ -2,11 +2,11 @@ package com.zenkit.backup.ui.screen
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -38,6 +39,7 @@ import com.zenkit.backup.domain.HistoryEntry
 import com.zenkit.backup.domain.ImportPreview
 import com.zenkit.backup.domain.RestoreSummary
 import com.zenkit.backup.ui.BackupUiState
+import com.zenkit.backup.ui.components.AnimatedCount
 import com.zenkit.backup.ui.components.BackupCard
 import com.zenkit.backup.ui.components.BadgeChip
 import com.zenkit.backup.ui.components.ChevronRightGlyph
@@ -48,14 +50,19 @@ import com.zenkit.backup.ui.components.PrimaryButton
 import com.zenkit.backup.ui.components.RestoreGlyph
 import com.zenkit.backup.ui.components.SecondaryButton
 import com.zenkit.backup.ui.components.SectionLabel
+import com.zenkit.backup.ui.components.ShimmerBox
 import com.zenkit.backup.ui.components.StatusCard
 import com.zenkit.backup.ui.components.StatusTone
 import com.zenkit.backup.ui.components.WarningGlyph
+import com.zenkit.backup.ui.components.contentSwitchTransition
+import com.zenkit.backup.ui.components.staggeredAppear
+import com.zenkit.backup.ui.components.tappable
 import com.zenkit.backup.ui.label
 import com.zenkit.backup.ui.theme.BackupDesign
+import com.zenkit.backup.ui.theme.BackupPillShape
 import com.zenkit.backup.ui.theme.BackupSmallShape
 
-/** 导入页：选择备份文件 → 校验并预览条目数量 → 恢复联系人 → 成功 / 失败汇总。 */
+/** 导入页：选择备份文件 → 校验并预览条目数量 → 恢复联系人 → 成功 / 跳过 / 失败汇总。 */
 @Composable
 fun ImportScreen(
     state: BackupUiState,
@@ -75,23 +82,31 @@ fun ImportScreen(
             .padding(horizontal = 20.dp),
     ) {
         Spacer(Modifier.height(10.dp))
-        Text(
-            text = "导入恢复",
-            fontSize = 32.sp,
-            lineHeight = 38.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.4).sp,
-            color = colors.onBackground,
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = "选择备份文件，校验通过后把联系人恢复到本机",
-            style = MaterialTheme.typography.bodyMedium,
-            color = palette.mutedText,
-        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .staggeredAppear(index = 0, key = "importHeader"),
+        ) {
+            Text(
+                text = "导入恢复",
+                fontSize = 32.sp,
+                lineHeight = 38.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.4).sp,
+                color = colors.onBackground,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "选择备份文件，校验通过后把联系人恢复到本机",
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.mutedText,
+            )
+        }
 
         Spacer(Modifier.height(14.dp))
-        BackupCard {
+        BackupCard(
+            modifier = Modifier.staggeredAppear(index = 1, key = "importPick"),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
@@ -136,53 +151,26 @@ fun ImportScreen(
 
         val localBackups = state.history.take(3)
         if (localBackups.isNotEmpty()) {
-            SectionLabel("本机备份（最近 ${localBackups.size} 个）")
-            BackupCard(contentPadding = 0.dp) {
-                localBackups.forEachIndexed { index, entry ->
-                    LocalBackupRow(
-                        entry = entry,
-                        onClick = { onPickLocal(entry.id) },
-                        enabled = !state.inspecting && !state.restoring,
-                    )
-                    if (index != localBackups.lastIndex) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp)
-                                .height(1.dp)
-                                .background(palette.divider),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .staggeredAppear(index = 2, key = "importLocal"),
+            ) {
+                SectionLabel("本机备份（最近 ${localBackups.size} 个）")
+                BackupCard(contentPadding = 0.dp) {
+                    localBackups.forEachIndexed { index, entry ->
+                        LocalBackupRow(
+                            entry = entry,
+                            onClick = { onPickLocal(entry.id) },
+                            enabled = !state.inspecting && !state.restoring,
                         )
-                    }
-                }
-            }
-        }
-
-        AnimatedVisibility(
-            visible = state.inspecting,
-            enter = fadeIn() + slideInVertically { it / 6 },
-            exit = fadeOut(),
-        ) {
-            Column {
-                Spacer(Modifier.height(12.dp))
-                BackupCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            color = colors.primary,
-                            strokeWidth = 2.5.dp,
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = "正在校验备份文件…",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.onSurface,
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = "正在核对清单、条目数量与 SHA-256 校验和",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.mutedText,
+                        if (index != localBackups.lastIndex) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .height(1.dp)
+                                    .background(palette.divider),
                             )
                         }
                     }
@@ -191,9 +179,20 @@ fun ImportScreen(
         }
 
         AnimatedVisibility(
+            visible = state.inspecting,
+            enter = fadeIn(tween(220)) + slideInVertically(tween(260)) { it / 6 },
+            exit = fadeOut(tween(150)),
+        ) {
+            Column {
+                Spacer(Modifier.height(12.dp))
+                InspectingCard()
+            }
+        }
+
+        AnimatedVisibility(
             visible = state.importError != null && !state.inspecting,
-            enter = fadeIn() + slideInVertically { it / 6 },
-            exit = fadeOut(),
+            enter = fadeIn(tween(220)) + slideInVertically(tween(260)) { it / 6 },
+            exit = fadeOut(tween(150)),
         ) {
             Column {
                 Spacer(Modifier.height(12.dp))
@@ -207,7 +206,11 @@ fun ImportScreen(
             }
         }
 
-        AnimatedContent(targetState = state.importPreview, label = "importPreview") { preview ->
+        AnimatedContent(
+            targetState = state.importPreview,
+            transitionSpec = { contentSwitchTransition() },
+            label = "importPreview",
+        ) { preview ->
             if (preview == null) {
                 Spacer(Modifier.height(1.dp))
             } else {
@@ -224,8 +227,8 @@ fun ImportScreen(
                     )
                     AnimatedVisibility(
                         visible = state.restoreSummary != null && !state.restoring,
-                        enter = fadeIn() + slideInVertically { it / 6 },
-                        exit = fadeOut(),
+                        enter = fadeIn(tween(220)) + slideInVertically(tween(260)) { it / 6 },
+                        exit = fadeOut(tween(150)),
                     ) {
                         Column {
                             Spacer(Modifier.height(12.dp))
@@ -242,6 +245,64 @@ fun ImportScreen(
     }
 }
 
+/** 校验中的骨架占位：保留说明文字，其余用流光骨架块占位，避免加载时页面跳动。 */
+@Composable
+private fun InspectingCard() {
+    val palette = BackupDesign.palette
+    val colors = MaterialTheme.colorScheme
+    BackupCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(22.dp),
+                color = colors.primary,
+                strokeWidth = 2.5.dp,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text(
+                    text = "正在校验备份文件…",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onSurface,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "正在核对清单、条目数量与 SHA-256 校验和",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                )
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        ShimmerBox(
+            modifier = Modifier
+                .fillMaxWidth(0.62f)
+                .height(16.dp),
+        )
+        Spacer(Modifier.height(8.dp))
+        ShimmerBox(
+            modifier = Modifier
+                .fillMaxWidth(0.44f)
+                .height(12.dp),
+        )
+        Spacer(Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ShimmerBox(modifier = Modifier.weight(1f).height(70.dp))
+            ShimmerBox(modifier = Modifier.weight(1f).height(70.dp))
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ShimmerBox(modifier = Modifier.weight(1f).height(70.dp))
+            ShimmerBox(modifier = Modifier.weight(1f).height(70.dp))
+        }
+    }
+}
+
 @Composable
 private fun LocalBackupRow(
     entry: HistoryEntry,
@@ -253,7 +314,12 @@ private fun LocalBackupRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .tappable(
+                onClick = onClick,
+                enabled = enabled,
+                pressedScale = 0.985f,
+                role = Role.Button,
+            )
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -337,16 +403,21 @@ private fun CountGrid(counts: BackupCounts) {
         listOf(DataType.CALL_LOGS, DataType.CALENDAR),
     )
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        rows.forEach { pair ->
+        rows.forEachIndexed { rowIndex, pair ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                pair.forEach { type ->
+                pair.forEachIndexed { columnIndex, type ->
                     CountTile(
                         type = type,
                         count = counts.get(type),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .staggeredAppear(
+                                index = rowIndex * 2 + columnIndex,
+                                key = "countTile-${type.key}",
+                            ),
                     )
                 }
             }
@@ -379,11 +450,13 @@ private fun CountTile(
         }
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.Bottom) {
-            Text(
-                text = count.toString(),
-                fontSize = 24.sp,
-                lineHeight = 28.sp,
-                fontWeight = FontWeight.Bold,
+            AnimatedCount(
+                value = count,
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontSize = 24.sp,
+                    lineHeight = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
                 color = colors.onSurface,
             )
             Spacer(Modifier.width(4.dp))
@@ -405,6 +478,7 @@ private fun RestoreActionCard(
     onRestore: () -> Unit,
     onOpenPermissions: () -> Unit,
 ) {
+    val palette = BackupDesign.palette
     val contactCount = preview.counts.contacts
     BackupCard {
         when {
@@ -439,6 +513,12 @@ private fun RestoreActionCard(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "本机已存在的联系人（同号码，或同名且缺号码）会自动跳过，不会产生重复。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                )
                 Spacer(Modifier.height(10.dp))
                 PrimaryButton(
                     text = if (restoring) "正在恢复联系人…" else "恢复联系人（$contactCount 条）",
@@ -446,6 +526,15 @@ private fun RestoreActionCard(
                     enabled = !restoring,
                     loading = restoring,
                 )
+                if (restoring) {
+                    Spacer(Modifier.height(10.dp))
+                    ShimmerBox(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp),
+                        shape = BackupPillShape,
+                    )
+                }
             }
         }
     }
@@ -458,17 +547,22 @@ private fun RestoreSummaryCard(
 ) {
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
-    val allSucceeded = summary.failed == 0
+    val hasFailure = summary.failed > 0
+    val allSkipped = summary.succeeded == 0 && summary.failed == 0 && summary.skipped > 0
     BackupCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (allSucceeded) {
-                CheckCircleGlyph(modifier = Modifier.size(24.dp), tint = palette.success)
-            } else {
+            if (hasFailure) {
                 WarningGlyph(modifier = Modifier.size(24.dp), tint = palette.warningContent)
+            } else {
+                CheckCircleGlyph(modifier = Modifier.size(24.dp), tint = palette.success)
             }
             Spacer(Modifier.width(10.dp))
             Text(
-                text = if (allSucceeded) "恢复完成" else "恢复部分完成",
+                text = when {
+                    hasFailure -> "恢复部分完成"
+                    allSkipped -> "没有新增联系人"
+                    else -> "恢复完成"
+                },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.onSurface,
@@ -480,9 +574,15 @@ private fun RestoreSummaryCard(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             SummaryStatTile(
-                label = "成功",
+                label = "新增",
                 value = summary.succeeded,
-                valueColor = palette.success,
+                valueColor = if (summary.succeeded > 0) palette.success else palette.mutedText,
+                modifier = Modifier.weight(1f),
+            )
+            SummaryStatTile(
+                label = "跳过",
+                value = summary.skipped,
+                valueColor = if (summary.skipped > 0) colors.primary else palette.mutedText,
                 modifier = Modifier.weight(1f),
             )
             SummaryStatTile(
@@ -519,10 +619,18 @@ private fun RestoreSummaryCard(
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            text = if (allSucceeded) {
-                "共 ${summary.total} 条联系人，已写入系统通讯录。短信、通话记录与日历事件本次未写回。"
-            } else {
-                "共 ${summary.total} 条联系人，成功 ${summary.succeeded} 条、失败 ${summary.failed} 条。可检查存储空间后重试。"
+            text = when {
+                hasFailure -> buildString {
+                    append("共 ${summary.total} 条联系人：新增 ${summary.succeeded} 条")
+                    if (summary.skipped > 0) append("，跳过 ${summary.skipped} 条已存在")
+                    append("，失败 ${summary.failed} 条。可检查存储空间后重试。")
+                }
+                allSkipped -> "共 ${summary.total} 条联系人本机均已存在，已全部跳过，未新增重复联系人。短信、通话记录与日历事件本次未写回。"
+                else -> buildString {
+                    append("共 ${summary.total} 条联系人：新增 ${summary.succeeded} 条")
+                    if (summary.skipped > 0) append("，跳过 ${summary.skipped} 条已存在")
+                    append("。已存在的联系人保持原样，不会被覆盖。短信、通话记录与日历事件本次未写回。")
+                }
             },
             style = MaterialTheme.typography.bodySmall,
             color = palette.mutedText,
@@ -540,7 +648,7 @@ private fun RestoreSummaryCard(
 private fun SummaryStatTile(
     label: String,
     value: Int,
-    valueColor: androidx.compose.ui.graphics.Color,
+    valueColor: Color,
     modifier: Modifier = Modifier,
 ) {
     val palette = BackupDesign.palette
@@ -556,11 +664,19 @@ private fun SummaryStatTile(
             color = palette.mutedText,
         )
         Spacer(Modifier.height(4.dp))
-        Text(
-            text = "$value 条",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = valueColor,
-        )
+        Row(verticalAlignment = Alignment.Bottom) {
+            AnimatedCount(
+                value = value,
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = valueColor,
+            )
+            Spacer(Modifier.width(3.dp))
+            Text(
+                text = "条",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.mutedText,
+                modifier = Modifier.padding(bottom = 2.dp),
+            )
+        }
     }
 }

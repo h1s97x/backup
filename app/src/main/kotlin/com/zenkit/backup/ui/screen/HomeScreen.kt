@@ -2,6 +2,8 @@ package com.zenkit.backup.ui.screen
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -14,7 +16,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,7 +36,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,7 +46,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -56,6 +61,7 @@ import com.zenkit.backup.domain.ExportStage
 import com.zenkit.backup.ui.BackupUiState
 import com.zenkit.backup.ui.components.BackupCard
 import com.zenkit.backup.ui.components.BackupGlyph
+import com.zenkit.backup.ui.components.BackupMotion
 import com.zenkit.backup.ui.components.BadgeChip
 import com.zenkit.backup.ui.components.CalendarGlyph
 import com.zenkit.backup.ui.components.CallGlyph
@@ -71,6 +77,9 @@ import com.zenkit.backup.ui.components.SmsGlyph
 import com.zenkit.backup.ui.components.StatusCard
 import com.zenkit.backup.ui.components.StatusTone
 import com.zenkit.backup.ui.components.WarningGlyph
+import com.zenkit.backup.ui.components.shimmerSweep
+import com.zenkit.backup.ui.components.staggeredAppear
+import com.zenkit.backup.ui.components.tappable
 import com.zenkit.backup.ui.detail
 import com.zenkit.backup.ui.label
 import com.zenkit.backup.ui.progressFraction
@@ -108,7 +117,9 @@ fun HomeScreen(
     ) {
         Spacer(Modifier.height(10.dp))
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .staggeredAppear(index = 0, key = "homeHeader"),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -136,62 +147,78 @@ fun HomeScreen(
         }
 
         Spacer(Modifier.height(14.dp))
-        HeroBanner()
+        HeroBanner(modifier = Modifier.staggeredAppear(index = 1, key = "homeHero"))
 
         Spacer(Modifier.height(12.dp))
-        PermissionSummaryCard(state = state, onClick = onOpenPermissions)
+        PermissionSummaryCard(
+            state = state,
+            onClick = onOpenPermissions,
+            modifier = Modifier.staggeredAppear(index = 2, key = "homePermissions"),
+        )
 
         Spacer(Modifier.height(4.dp))
-        SectionLabel("选择要备份的数据")
-        BackupCard(contentPadding = 0.dp) {
-            DataType.entries.forEachIndexed { index, type ->
-                DataTypeRow(
-                    type = type,
-                    checked = state.selection.isSelected(type),
-                    locked = type == DataType.CONTACTS,
-                    granted = state.permissions[type] == true,
-                    onToggle = { enabled -> onToggleType(type, enabled) },
-                )
-                if (index != DataType.entries.lastIndex) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .height(1.dp)
-                            .background(palette.divider),
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .staggeredAppear(index = 3, key = "homeData"),
+        ) {
+            SectionLabel("选择要备份的数据")
+            BackupCard(contentPadding = 0.dp) {
+                DataType.entries.forEachIndexed { index, type ->
+                    DataTypeRow(
+                        type = type,
+                        checked = state.selection.isSelected(type),
+                        locked = type == DataType.CONTACTS,
+                        granted = state.permissions[type] == true,
+                        onToggle = { enabled -> onToggleType(type, enabled) },
                     )
+                    if (index != DataType.entries.lastIndex) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .height(1.dp)
+                                .background(palette.divider),
+                        )
+                    }
                 }
             }
         }
 
         Spacer(Modifier.height(14.dp))
-        val missing = state.missingSelected
-        if (missing.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                WarningGlyph(
-                    modifier = Modifier.size(16.dp),
-                    tint = palette.warningContent,
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "还有 ${missing.size} 项数据未授权，开始备份时会引导你完成授权",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.warningContent,
-                )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .staggeredAppear(index = 4, key = "homeAction"),
+        ) {
+            val missing = state.missingSelected
+            if (missing.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    WarningGlyph(
+                        modifier = Modifier.size(16.dp),
+                        tint = palette.warningContent,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "还有 ${missing.size} 项数据未授权，开始备份时会引导你完成授权",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.warningContent,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
             }
-            Spacer(Modifier.height(8.dp))
+            PrimaryButton(
+                text = if (state.exporting) "正在备份…" else "开始备份",
+                onClick = onStartExport,
+                enabled = !state.exporting,
+                loading = state.exporting,
+            )
         }
-        PrimaryButton(
-            text = if (state.exporting) "正在备份…" else "开始备份",
-            onClick = onStartExport,
-            enabled = !state.exporting,
-            loading = state.exporting,
-        )
 
         AnimatedVisibility(
             visible = state.exporting,
@@ -237,7 +264,7 @@ fun HomeScreen(
 }
 
 @Composable
-private fun HeroBanner() {
+private fun HeroBanner(modifier: Modifier = Modifier) {
     val palette = BackupDesign.palette
     val transition = rememberInfiniteTransition(label = "heroPulse")
     val pulse = transition.animateFloat(
@@ -251,7 +278,7 @@ private fun HeroBanner() {
     )
     // 最小高度 152dp、随文字行数自适应，避免小屏或字体放大时底部标签被裁切。
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 152.dp)
             .clip(BackupCardShape)
@@ -334,6 +361,7 @@ private fun HeroBanner() {
 private fun PermissionSummaryCard(
     state: BackupUiState,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
@@ -343,9 +371,25 @@ private fun PermissionSummaryCard(
         label = "permissionProgress",
     )
     val allGranted = state.grantedCount == state.totalPermissions
+    val tileContainer by animateColorAsState(
+        targetValue = if (allGranted) palette.successContainer else colors.primaryContainer,
+        animationSpec = tween(260),
+        label = "permissionTileContainer",
+    )
+    val tileContent by animateColorAsState(
+        targetValue = if (allGranted) palette.successContent else colors.onPrimaryContainer,
+        animationSpec = tween(260),
+        label = "permissionTileContent",
+    )
+    val barColor by animateColorAsState(
+        targetValue = if (allGranted) palette.success else colors.primary,
+        animationSpec = tween(260),
+        label = "permissionBarColor",
+    )
 
     BackupCard(
-        modifier = Modifier.clickable(role = Role.Button, onClick = onClick),
+        onClick = onClick,
+        modifier = modifier,
         contentPadding = 14.dp,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -353,14 +397,12 @@ private fun PermissionSummaryCard(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(BackupSmallShape)
-                    .background(
-                        if (allGranted) palette.successContainer else colors.primaryContainer,
-                    ),
+                    .background(tileContainer),
                 contentAlignment = Alignment.Center,
             ) {
                 ShieldGlyph(
                     modifier = Modifier.size(22.dp),
-                    tint = if (allGranted) palette.successContent else colors.onPrimaryContainer,
+                    tint = tileContent,
                 )
             }
             Spacer(Modifier.width(12.dp))
@@ -391,7 +433,8 @@ private fun PermissionSummaryCard(
                             .fillMaxWidth(fraction.coerceIn(0f, 1f))
                             .height(6.dp)
                             .clip(BackupPillShape)
-                            .background(if (allGranted) palette.success else colors.primary),
+                            .background(barColor)
+                            .then(Modifier.shimmerSweep(tint = Color.White, maxAlpha = 0.35f)),
                     )
                 }
             }
@@ -414,7 +457,13 @@ private fun DataTypeRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = !locked, role = Role.Switch) { onToggle(!checked) }
+            .tappable(
+                onClick = { onToggle(!checked) },
+                enabled = !locked,
+                pressedScale = 0.985f,
+                role = Role.Switch,
+                toggle = ToggleableState(checked),
+            )
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -501,7 +550,8 @@ private fun ExportProgressCard(stage: ExportStage?) {
                     .fillMaxWidth(progress.coerceIn(0f, 1f))
                     .height(8.dp)
                     .clip(BackupPillShape)
-                    .background(Brush.horizontalGradient(listOf(palette.heroStart, palette.heroEnd))),
+                    .background(Brush.horizontalGradient(listOf(palette.heroStart, palette.heroEnd)))
+                    .then(Modifier.shimmerSweep(tint = Color.White, maxAlpha = 0.4f)),
             )
         }
         Spacer(Modifier.height(8.dp))
@@ -519,8 +569,20 @@ private fun ExportSuccessCard(result: ExportResult.Success) {
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
     BackupCard {
+        val checkScale = remember { Animatable(0.4f) }
+        LaunchedEffect(Unit) {
+            checkScale.animateTo(1f, BackupMotion.settleSpring)
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CheckCircleGlyph(modifier = Modifier.size(24.dp), tint = palette.success)
+            CheckCircleGlyph(
+                modifier = Modifier
+                    .size(24.dp)
+                    .graphicsLayer {
+                        scaleX = checkScale.value
+                        scaleY = checkScale.value
+                    },
+                tint = palette.success,
+            )
             Spacer(Modifier.width(10.dp))
             Text(
                 text = "备份完成",
@@ -551,21 +613,34 @@ private fun ExportSuccessCard(result: ExportResult.Success) {
                 .padding(12.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ResultValueRow("条目数量", countSummary(info.counts))
-                ResultValueRow("文件大小", BackupFiles.formatSize(info.sizeBytes))
-                ResultValueRow("清单校验值", BackupFiles.shortChecksum(info.checksum))
-                ResultValueRow("创建时间", BackupFiles.formatDateTime(info.createdAt))
+                val rows = listOf(
+                    "条目数量" to countSummary(info.counts),
+                    "文件大小" to BackupFiles.formatSize(info.sizeBytes),
+                    "清单校验值" to BackupFiles.shortChecksum(info.checksum),
+                    "创建时间" to BackupFiles.formatDateTime(info.createdAt),
+                )
+                rows.forEachIndexed { index, (label, value) ->
+                    ResultValueRow(
+                        label = label,
+                        value = value,
+                        modifier = Modifier.staggeredAppear(
+                            index = index,
+                            key = "exportResultRow-$index",
+                            stepMillis = 40L,
+                        ),
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-fun ResultValueRow(label: String, value: String) {
+fun ResultValueRow(label: String, value: String, modifier: Modifier = Modifier) {
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top,
     ) {
         Text(

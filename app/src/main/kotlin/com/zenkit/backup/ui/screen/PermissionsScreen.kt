@@ -1,6 +1,8 @@
 package com.zenkit.backup.ui.screen
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -47,6 +49,9 @@ import com.zenkit.backup.ui.components.SecondaryButton
 import com.zenkit.backup.ui.components.ShieldGlyph
 import com.zenkit.backup.ui.components.StatusCard
 import com.zenkit.backup.ui.components.StatusTone
+import com.zenkit.backup.ui.components.contentSwitchTransition
+import com.zenkit.backup.ui.components.shimmerSweep
+import com.zenkit.backup.ui.components.staggeredAppear
 import com.zenkit.backup.ui.label
 import com.zenkit.backup.ui.permissionActionHint
 import com.zenkit.backup.ui.permissionHint
@@ -109,7 +114,14 @@ fun PermissionsScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp),
             ) {
-                BackupCard {
+                BackupCard(
+                    modifier = Modifier.staggeredAppear(index = 0, key = "permissionsSummary"),
+                ) {
+                    val barColor by animateColorAsState(
+                        targetValue = if (allGranted) palette.success else colors.primary,
+                        animationSpec = tween(260),
+                        label = "guideBarColor",
+                    )
                     Row(verticalAlignment = Alignment.Top) {
                         Box(
                             modifier = Modifier
@@ -161,7 +173,8 @@ fun PermissionsScreen(
                                 .fillMaxWidth(fraction.coerceIn(0f, 1f))
                                 .height(8.dp)
                                 .clip(BackupPillShape)
-                                .background(if (allGranted) palette.success else colors.primary),
+                                .background(barColor)
+                                .then(Modifier.shimmerSweep(tint = Color.White, maxAlpha = 0.35f)),
                         )
                     }
                 }
@@ -186,6 +199,11 @@ fun PermissionsScreen(
                             type = type,
                             granted = granted,
                             attempted = attempted,
+                            modifier = Modifier.staggeredAppear(
+                                index = index + 1,
+                                key = "permissionStep-${type.key}",
+                                stepMillis = 40L,
+                            ),
                             onRequest = {
                                 attemptedNames = (attemptedNames + type.name).distinct()
                                 onRequestPermissions(listOf(type))
@@ -196,27 +214,35 @@ fun PermissionsScreen(
                 }
 
                 Spacer(Modifier.height(12.dp))
-                if (allGranted) {
-                    StatusCard(
-                        title = "全部权限已就绪",
-                        description = "现在可以返回备份页开始备份，或到导入页恢复联系人。",
-                        tone = StatusTone.SUCCESS,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    PrimaryButton(text = "返回开始备份", onClick = onBack)
-                } else {
-                    Text(
-                        text = "如果之前拒绝过授权，系统可能不再弹出授权框，此时请点击「前往系统设置」，在应用权限中手动开启对应权限，再返回本页查看状态。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.mutedText,
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    SecondaryButton(
-                        text = "刷新授权状态",
-                        onClick = onRefresh,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                AnimatedContent(
+                    targetState = allGranted,
+                    transitionSpec = { contentSwitchTransition() },
+                    label = "permissionsFooter",
+                ) { grantedAll ->
+                    Column {
+                        if (grantedAll) {
+                            StatusCard(
+                                title = "全部权限已就绪",
+                                description = "现在可以返回备份页开始备份，或到导入页恢复联系人。",
+                                tone = StatusTone.SUCCESS,
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            PrimaryButton(text = "返回开始备份", onClick = onBack)
+                        } else {
+                            Text(
+                                text = "如果之前拒绝过授权，系统可能不再弹出授权框，此时请点击「前往系统设置」，在应用权限中手动开启对应权限，再返回本页查看状态。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.mutedText,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            SecondaryButton(
+                                text = "刷新授权状态",
+                                onClick = onRefresh,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
                 }
                 Spacer(Modifier.height(24.dp))
             }
@@ -232,30 +258,42 @@ private fun PermissionStepCard(
     attempted: Boolean,
     onRequest: () -> Unit,
     onOpenSystemSettings: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
     val permissionNames = BackupPermissions.forType(type)
         .joinToString("、") { it.substringAfterLast('.') }
+    val badgeContainer by animateColorAsState(
+        targetValue = if (granted) palette.successContainer else colors.primaryContainer,
+        animationSpec = tween(260),
+        label = "stepBadgeContainer",
+    )
 
-    BackupCard(contentPadding = 14.dp) {
+    BackupCard(modifier = modifier, contentPadding = 14.dp) {
         Row(verticalAlignment = Alignment.Top) {
             Box(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(BackupPillShape)
-                    .background(if (granted) palette.successContainer else colors.primaryContainer),
+                    .background(badgeContainer),
                 contentAlignment = Alignment.Center,
             ) {
-                if (granted) {
-                    CheckGlyph(modifier = Modifier.size(16.dp), tint = palette.successContent)
-                } else {
-                    Text(
-                        text = step.toString(),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.onPrimaryContainer,
-                    )
+                AnimatedContent(
+                    targetState = granted,
+                    transitionSpec = { contentSwitchTransition() },
+                    label = "stepBadge",
+                ) { isGranted ->
+                    if (isGranted) {
+                        CheckGlyph(modifier = Modifier.size(16.dp), tint = palette.successContent)
+                    } else {
+                        Text(
+                            text = step.toString(),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.onPrimaryContainer,
+                        )
+                    }
                 }
             }
             Spacer(Modifier.width(12.dp))

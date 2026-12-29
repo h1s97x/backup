@@ -8,18 +8,29 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -38,7 +49,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -49,9 +63,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.zenkit.backup.domain.BackupPermissions
 import com.zenkit.backup.domain.DataType
 import com.zenkit.backup.ui.components.BackupGlyph
+import com.zenkit.backup.ui.components.BackupMotion
 import com.zenkit.backup.ui.components.HistoryGlyph
 import com.zenkit.backup.ui.components.RestoreGlyph
 import com.zenkit.backup.ui.components.SlidersGlyph
+import com.zenkit.backup.ui.components.overlayEnter
+import com.zenkit.backup.ui.components.overlayExit
+import com.zenkit.backup.ui.components.tabSwitchTransition
 import com.zenkit.backup.ui.screen.HistoryScreen
 import com.zenkit.backup.ui.screen.HomeScreen
 import com.zenkit.backup.ui.screen.ImportScreen
@@ -159,8 +177,16 @@ private fun BackupContent(
             snackbarHost = {
                 SnackbarHost(
                     hostState = snackbarHostState,
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                )
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                ) { data ->
+                    Snackbar(
+                        snackbarData = data,
+                        shape = RoundedCornerShape(18.dp),
+                        containerColor = MaterialTheme.colorScheme.inverseSurface,
+                        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                        actionColor = MaterialTheme.colorScheme.inversePrimary,
+                    )
+                }
             },
             bottomBar = {
                 if (!showPermissions) {
@@ -176,7 +202,17 @@ private fun BackupContent(
                     .fillMaxSize()
                     .padding(innerPadding),
             ) {
-                AnimatedContent(targetState = showPermissions, label = "rootScreen") { permissionsVisible ->
+                AnimatedContent(
+                    targetState = showPermissions,
+                    transitionSpec = {
+                        if (targetState) {
+                            overlayEnter() togetherWith fadeOut(BackupMotion.fadeOut)
+                        } else {
+                            fadeIn(BackupMotion.fadeIn) togetherWith overlayExit()
+                        }
+                    },
+                    label = "rootScreen",
+                ) { permissionsVisible ->
                     if (permissionsVisible) {
                         PermissionsScreen(
                             state = state,
@@ -189,7 +225,13 @@ private fun BackupContent(
                             },
                         )
                     } else {
-                        AnimatedContent(targetState = tab, label = "tabContent") { current ->
+                        AnimatedContent(
+                            targetState = tab,
+                            transitionSpec = {
+                                tabSwitchTransition(forward = targetState.ordinal > initialState.ordinal)
+                            },
+                            label = "tabContent",
+                        ) { current ->
                             when (current) {
                                 MainTab.HOME -> HomeScreen(
                                     state = state,
@@ -247,44 +289,75 @@ private fun BackupBottomBar(
 ) {
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
-    Surface(
-        color = palette.card,
-        contentColor = colors.onSurface,
-        border = BorderStroke(1.dp, palette.cardBorder),
+    val haptics = LocalHapticFeedback.current
+    // 悬浮胶囊底栏：与页面背景之间留出呼吸感，浅色带轻投影，深色靠 tonal 描边分层。
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
-        NavigationBar(
-            containerColor = Color.Transparent,
-            tonalElevation = 0.dp,
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            color = palette.card,
+            contentColor = colors.onSurface,
+            border = BorderStroke(1.dp, palette.cardBorder),
+            shadowElevation = if (palette.isDark) 0.dp else 6.dp,
         ) {
-            MainTab.entries.forEach { item ->
-                val selected = item == current
-                NavigationBarItem(
-                    selected = selected,
-                    onClick = { if (!selected) onSelect(item) },
-                    icon = {
-                        val tint = if (selected) colors.primary else palette.mutedText
-                        when (item) {
-                            MainTab.HOME -> BackupGlyph(modifier = Modifier.size(24.dp), tint = tint)
-                            MainTab.IMPORT -> RestoreGlyph(modifier = Modifier.size(24.dp), tint = tint)
-                            MainTab.HISTORY -> HistoryGlyph(modifier = Modifier.size(24.dp), tint = tint)
-                            MainTab.SETTINGS -> SlidersGlyph(modifier = Modifier.size(24.dp), tint = tint)
-                        }
-                    },
-                    label = {
-                        Text(
-                            text = item.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        )
-                    },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = colors.primary,
-                        selectedTextColor = colors.primary,
-                        indicatorColor = colors.primaryContainer,
-                        unselectedIconColor = palette.mutedText,
-                        unselectedTextColor = palette.mutedText,
-                    ),
-                )
+            NavigationBar(
+                modifier = Modifier.height(64.dp),
+                containerColor = Color.Transparent,
+                tonalElevation = 0.dp,
+                windowInsets = WindowInsets(0, 0, 0, 0),
+            ) {
+                MainTab.entries.forEach { item ->
+                    val selected = item == current
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (selected) 1.08f else 1f,
+                        animationSpec = spring(dampingRatio = 0.5f, stiffness = 520f),
+                        label = "navIconScale",
+                    )
+                    NavigationBarItem(
+                        selected = selected,
+                        onClick = {
+                            if (!selected) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelect(item)
+                            }
+                        },
+                        icon = {
+                            val tint = if (selected) colors.primary else palette.mutedText
+                            Box(
+                                modifier = Modifier.graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
+                                },
+                            ) {
+                                when (item) {
+                                    MainTab.HOME -> BackupGlyph(modifier = Modifier.size(24.dp), tint = tint)
+                                    MainTab.IMPORT -> RestoreGlyph(modifier = Modifier.size(24.dp), tint = tint)
+                                    MainTab.HISTORY -> HistoryGlyph(modifier = Modifier.size(24.dp), tint = tint)
+                                    MainTab.SETTINGS -> SlidersGlyph(modifier = Modifier.size(24.dp), tint = tint)
+                                }
+                            }
+                        },
+                        label = {
+                            Text(
+                                text = item.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            )
+                        },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = colors.primary,
+                            selectedTextColor = colors.primary,
+                            indicatorColor = colors.primaryContainer,
+                            unselectedIconColor = palette.mutedText,
+                            unselectedTextColor = palette.mutedText,
+                        ),
+                    )
+                }
             }
         }
     }

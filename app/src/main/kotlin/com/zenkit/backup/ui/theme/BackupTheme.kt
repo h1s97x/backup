@@ -24,10 +24,12 @@ import com.zenkit.common.designsystem.ZenKitShapes
 /** 与 ZenKit 其他应用一致的圆角体系；卡片圆角直接复用 zenkit-common 的 ZenKitShapes。 */
 val BackupCardShape = RoundedCornerShape(24.dp)
 val BackupLargeShape = RoundedCornerShape(30.dp)
+val BackupRowShape = RoundedCornerShape(20.dp)
 val BackupSmallShape = ZenKitShapes.Card
+val BackupChipShape = RoundedCornerShape(12.dp)
 val BackupPillShape = ZenKitShapes.Pill
 
-/** Material 3 色板之外的备份语义色：渐变、状态、提示容器。 */
+/** Material 3 色板之外的备份语义色：渐变、状态、提示容器、骨架屏。 */
 @Immutable
 data class BackupPalette(
     val isDark: Boolean,
@@ -53,6 +55,8 @@ data class BackupPalette(
     val dangerContent: Color,
     val chipBackground: Color,
     val fieldBackground: Color,
+    val shimmerBase: Color,
+    val shimmerHighlight: Color,
 )
 
 private val LightColors = lightColorScheme(
@@ -62,16 +66,34 @@ private val LightColors = lightColorScheme(
     onPrimaryContainer = Color(0xFF5A2600),
     secondary = Color(0xFFB4531A),
     onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFFFE4D1),
+    onSecondaryContainer = Color(0xFF4A2000),
+    tertiary = Color(0xFF2F8D7C),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFD6F1EB),
+    onTertiaryContainer = Color(0xFF0B433B),
     background = Color(0xFFF3F4F7),
     onBackground = Color(0xFF15171C),
     surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF15171C),
     surfaceVariant = Color(0xFFF1F3F6),
     onSurfaceVariant = Color(0xFF6C7280),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF9FAFB),
+    surfaceContainer = Color(0xFFF3F4F7),
+    surfaceContainerHigh = Color(0xFFEDEFF3),
+    surfaceContainerHighest = Color(0xFFE6E8EE),
     outline = Color(0xFFDADDE4),
     outlineVariant = Color(0xFFECEEF2),
     error = Color(0xFFD93F3F),
     onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFDECEC),
+    onErrorContainer = Color(0xFF7A1A1A),
+    inverseSurface = Color(0xFF26282D),
+    inverseOnSurface = Color(0xFFF5F6F8),
+    inversePrimary = Color(0xFFFF9E5E),
+    scrim = Color(0xFF000000),
+    surfaceTint = Color.Transparent,
 )
 
 private val DarkColors = darkColorScheme(
@@ -81,16 +103,34 @@ private val DarkColors = darkColorScheme(
     onPrimaryContainer = Color(0xFFFFDCC4),
     secondary = Color(0xFFFFB380),
     onSecondary = Color(0xFF3A1800),
+    secondaryContainer = Color(0xFF3E2A1C),
+    onSecondaryContainer = Color(0xFFFFDCC4),
+    tertiary = Color(0xFF74C9B8),
+    onTertiary = Color(0xFF083B34),
+    tertiaryContainer = Color(0xFF154C44),
+    onTertiaryContainer = Color(0xFFC9F3EC),
     background = Color(0xFF0E1014),
     onBackground = Color(0xFFF3F4F7),
     surface = Color(0xFF181B21),
     onSurface = Color(0xFFF3F4F7),
     surfaceVariant = Color(0xFF232730),
     onSurfaceVariant = Color(0xFF9AA1AD),
+    surfaceContainerLowest = Color(0xFF0B0D11),
+    surfaceContainerLow = Color(0xFF14171C),
+    surfaceContainer = Color(0xFF181B21),
+    surfaceContainerHigh = Color(0xFF20242B),
+    surfaceContainerHighest = Color(0xFF292E37),
     outline = Color(0xFF3A3F4B),
     outlineVariant = Color(0xFF262A33),
     error = Color(0xFFFF6B6F),
     onError = Color(0xFF2A0505),
+    errorContainer = Color(0xFF3A1F21),
+    onErrorContainer = Color(0xFFFFB4B4),
+    inverseSurface = Color(0xFFE9EAED),
+    inverseOnSurface = Color(0xFF1F2126),
+    inversePrimary = Color(0xFFE0641A),
+    scrim = Color(0xFF000000),
+    surfaceTint = Color.Transparent,
 )
 
 private val LightPalette = BackupPalette(
@@ -117,6 +157,8 @@ private val LightPalette = BackupPalette(
     dangerContent = Color(0xFFA12626),
     chipBackground = Color(0xFFEEF1F5),
     fieldBackground = Color(0xFFF5F6F8),
+    shimmerBase = Color(0xFFE7EAEF),
+    shimmerHighlight = Color(0xFFF8F9FB),
 )
 
 private val DarkPalette = BackupPalette(
@@ -143,6 +185,8 @@ private val DarkPalette = BackupPalette(
     dangerContent = Color(0xFFFFB4B4),
     chipBackground = Color(0xFF242832),
     fieldBackground = Color(0xFF1E222A),
+    shimmerBase = Color(0xFF232730),
+    shimmerHighlight = Color(0xFF30353F),
 )
 
 private val BackupTypography = Typography(

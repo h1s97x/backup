@@ -8,7 +8,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,7 +33,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,9 +50,12 @@ import com.zenkit.backup.ui.components.FileGlyph
 import com.zenkit.backup.ui.components.PrimaryButton
 import com.zenkit.backup.ui.components.RefreshGlyph
 import com.zenkit.backup.ui.components.SectionLabel
+import com.zenkit.backup.ui.components.ShimmerBox
+import com.zenkit.backup.ui.components.contentSwitchTransition
+import com.zenkit.backup.ui.components.staggeredAppear
 import com.zenkit.backup.ui.theme.BackupDesign
-import com.zenkit.backup.ui.theme.BackupSmallShape
 import com.zenkit.backup.ui.theme.BackupPillShape
+import com.zenkit.backup.ui.theme.BackupSmallShape
 
 /** 备份历史：列出 Documents/ZenKitBackup 里的备份文件（名称、时间、大小、条目数）。 */
 @Composable
@@ -84,7 +85,9 @@ fun HistoryScreen(
     ) {
         Spacer(Modifier.height(10.dp))
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .staggeredAppear(index = 0, key = "historyHeader"),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -120,31 +123,26 @@ fun HistoryScreen(
 
         AnimatedContent(
             targetState = Triple(state.historyLoading, state.history.isEmpty(), state.history.size),
+            transitionSpec = { contentSwitchTransition() },
             label = "historyContent",
         ) { (loading, empty, _) ->
             when {
-                empty && loading -> BackupCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            color = colors.primary,
-                            strokeWidth = 2.5.dp,
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            text = "正在读取备份历史…",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.onSurface,
-                        )
-                    }
-                }
+                empty && loading -> HistoryLoadingCard()
 
                 empty -> EmptyHistoryCard(onStartBackup = onStartBackup)
 
                 else -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionLabel("共 ${state.history.size} 个备份 · 按时间倒序")
-                    state.history.forEach { entry ->
-                        HistoryCard(entry = entry, onClick = { onOpenBackup(entry.id) })
+                    state.history.forEachIndexed { index, entry ->
+                        HistoryCard(
+                            entry = entry,
+                            onClick = { onOpenBackup(entry.id) },
+                            modifier = Modifier.staggeredAppear(
+                                index = index,
+                                key = entry.id,
+                                stepMillis = 30L,
+                            ),
+                        )
                     }
                     Spacer(Modifier.height(2.dp))
                     Text(
@@ -158,6 +156,53 @@ fun HistoryScreen(
         }
 
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/** 读取历史时的骨架占位：保留状态文字，并用三行流光占位预演列表结构。 */
+@Composable
+private fun HistoryLoadingCard() {
+    val palette = BackupDesign.palette
+    val colors = MaterialTheme.colorScheme
+    BackupCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(22.dp),
+                color = colors.primary,
+                strokeWidth = 2.5.dp,
+            )
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = "正在读取备份历史…",
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.onSurface,
+            )
+        }
+        repeat(3) { index ->
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ShimmerBox(
+                    modifier = Modifier.size(42.dp),
+                    shape = BackupSmallShape,
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ShimmerBox(
+                        modifier = Modifier
+                            .fillMaxWidth(if (index % 2 == 0) 0.72f else 0.58f)
+                            .height(14.dp),
+                    )
+                    ShimmerBox(
+                        modifier = Modifier
+                            .fillMaxWidth(0.4f)
+                            .height(11.dp),
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -228,11 +273,13 @@ private fun EmptyHistoryCard(onStartBackup: () -> Unit) {
 private fun HistoryCard(
     entry: HistoryEntry,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
     BackupCard(
-        modifier = Modifier.clickable(role = Role.Button, onClick = onClick),
+        onClick = onClick,
+        modifier = modifier,
         contentPadding = 14.dp,
     ) {
         Row(verticalAlignment = Alignment.Top) {
