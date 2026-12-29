@@ -187,13 +187,7 @@ class BackupViewModel(
                 )
             }
             _state.update { it.copy(restoring = false, restoreSummary = summary) }
-            postMessage(
-                if (summary.failed == 0) {
-                    "恢复完成：成功 ${summary.succeeded} 条联系人"
-                } else {
-                    "恢复完成：成功 ${summary.succeeded} 条，失败 ${summary.failed} 条"
-                },
-            )
+            postMessage(formatRestoreMessage(summary))
         }
         return true
     }
@@ -221,6 +215,13 @@ class BackupViewModel(
         DataType.SMS -> "短信"
         DataType.CALL_LOGS -> "通话记录"
         DataType.CALENDAR -> "日历事件"
+    }
+
+    internal fun formatRestoreMessage(summary: RestoreSummary): String {
+        val parts = mutableListOf("新增 ${summary.succeeded} 条")
+        if (summary.skipped > 0) parts.add("跳过 ${summary.skipped} 条已存在")
+        if (summary.failed > 0) parts.add("失败 ${summary.failed} 条")
+        return "恢复完成：" + parts.joinToString("，")
     }
 
     companion object {

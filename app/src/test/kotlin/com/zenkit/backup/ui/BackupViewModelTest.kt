@@ -241,13 +241,19 @@ class BackupViewModelTest {
         vm.onResume()
         assertTrue(vm.restoreContacts())
         assertEquals(1, gateway.restoreCalls.size)
-        assertEquals("恢复完成：成功 1 条联系人", vm.state.value.message?.text)
+        assertEquals("恢复完成：新增 1 条", vm.state.value.message?.text)
         assertEquals(1, vm.state.value.restoreSummary?.succeeded)
 
         gateway.restoreResult = RestoreSummary(1, 0, 1, listOf("测试甲: 写入失败"))
         vm.restoreContacts()
         assertEquals(1, vm.state.value.restoreSummary?.failed)
-        assertEquals("恢复完成：成功 0 条，失败 1 条", vm.state.value.message?.text)
+        assertEquals("恢复完成：新增 0 条，失败 1 条", vm.state.value.message?.text)
+
+        // 已存在的联系人被跳过时，汇总与提示都应体现跳过条数
+        gateway.restoreResult = RestoreSummary(total = 3, succeeded = 1, failed = 0, failures = emptyList(), skipped = 2)
+        vm.restoreContacts()
+        assertEquals(2, vm.state.value.restoreSummary?.skipped)
+        assertEquals("恢复完成：新增 1 条，跳过 2 条已存在", vm.state.value.message?.text)
 
         vm.clearImport()
         assertNull(vm.state.value.importPreview)

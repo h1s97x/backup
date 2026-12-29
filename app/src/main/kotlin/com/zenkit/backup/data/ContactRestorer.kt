@@ -11,6 +11,8 @@ import android.provider.ContactsContract.CommonDataKinds.Organization
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.ContactsContract.CommonDataKinds.StructuredName
 import android.provider.ContactsContract.CommonDataKinds.StructuredPostal
+import com.zenkit.backup.domain.ContactDeduplicator
+import com.zenkit.backup.domain.ContactIdentity
 import com.zenkit.backup.domain.ContactRecord
 import com.zenkit.backup.domain.PostalAddress
 import com.zenkit.backup.domain.RestoreSummary
@@ -25,10 +27,18 @@ class AndroidContactRestorer(context: Context) : ContactRestorer {
 
     override fun restore(contacts: List<ContactRecord>): RestoreSummary {
         var succeeded = 0
+        var skipped = 0
         val failures = mutableListOf<String>()
+        // 先读取本机已有联系人构建判重器；读取失败时退化为不去重，不阻断恢复。
+        val dedupe = ContactDeduplicator(loadExistingIdentities())
         for (contact in contacts) {
+            if (dedupe.isDuplicate(contact)) {
+                skipped++
+                continue
+            }
             try {
                 insertContact(contact)
+                dedupe.remember(contact)
                 succeeded++
             } catch (e: Exception) {
                 failures.add("${contact.displayName}: ${e.message ?: "写入失败"}")
@@ -37,9 +47,50 @@ class AndroidContactRestorer(context: Context) : ContactRestorer {
         return RestoreSummary(
             total = contacts.size,
             succeeded = succeeded,
-            failed = contacts.size - succeeded,
+            failed = contacts.size - succeeded - skipped,
             failures = failures.take(20),
+            skipped = skipped,
         )
+    }
+
+    /** 读取本机联系人的姓名与号码（只查联系人表和电话表），用于判断哪些条目已存在。 */
+    private fun loadExistingIdentities(): List<ContactIdentity> {
+        return try {
+            val names = mutableMapOf<Long, String>()
+            val phoneNumbers = mutableMapOf<Long, MutableList<String>>()
+            resolver.query(
+                ContactsContract.Contacts.CONTENT_URI,
+                arrayOf(ContactsContract.Contacts._ID, ContactsContract.Contacts.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                val idIndex = cursor.getColumnIndexOrThrow(ContactsContract.Contacts._ID)
+                val nameIndex = cursor.getColumnIndexOrThrow(ContactsContract.Contacts.DISPLAY_NAME)
+                while (cursor.moveToNext()) {
+                    names[cursor.getLong(idIndex)] = cursor.getString(nameIndex) ?: ""
+                }
+            }
+            resolver.query(
+                Phone.CONTENT_URI,
+                arrayOf(Phone.CONTACT_ID, Phone.NUMBER),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                val idIndex = cursor.getColumnIndexOrThrow(Phone.CONTACT_ID)
+                val numberIndex = cursor.getColumnIndexOrThrow(Phone.NUMBER)
+                while (cursor.moveToNext()) {
+                    val number = cursor.getString(numberIndex) ?: continue
+                    phoneNumbers.getOrPut(cursor.getLong(idIndex)) { mutableListOf() }.add(number)
+                }
+            }
+            names.map { (id, name) ->
+                ContactIdentity.of(name, phoneNumbers[id].orEmpty())
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     private fun insertContact(contact: ContactRecord) {

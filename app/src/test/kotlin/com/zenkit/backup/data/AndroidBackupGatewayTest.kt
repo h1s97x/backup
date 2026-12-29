@@ -208,6 +208,11 @@ class AndroidBackupGatewayTest {
         assertEquals(1, partial.failed)
         assertEquals(listOf("测试乙: 写入失败"), partial.failures)
 
+        // 跳过条数原样透传，总条数 = 新增 + 跳过 + 失败
+        restorer.summary = RestoreSummary(total = 2, succeeded = 0, failed = 0, failures = emptyList(), skipped = 2)
+        val allSkipped = gateway.restoreContacts(payload)
+        assertEquals(RestoreSummary(2, 0, 0, emptyList(), skipped = 2), allSkipped)
+
         permissions.granted.clear()
         val denied = gateway.restoreContacts(payload)
         assertEquals(0, denied.succeeded)

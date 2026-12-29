@@ -225,6 +225,8 @@ data class RestoreSummary(
     val succeeded: Int,
     val failed: Int,
     val failures: List<String> = emptyList(),
+    /** 本机已存在而跳过的条数（按规范化姓名与号码判重，不做合并或覆盖）。 */
+    val skipped: Int = 0,
 )
 
 data class HistoryEntry(
