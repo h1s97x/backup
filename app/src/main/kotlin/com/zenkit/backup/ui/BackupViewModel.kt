@@ -18,6 +18,7 @@ import com.zenkit.backup.domain.RestoreSummary
 import com.zenkit.backup.domain.SettingsStore
 import com.zenkit.backup.domain.ThemeMode
 import com.zenkit.backup.domain.UiMessage
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,6 +36,8 @@ class BackupViewModel(
     private var messageCounter = 0L
     @Volatile
     private var cancelRestoreRequested = false
+    private val historyRequestId = AtomicLong(0)
+    private val inspectRequestId = AtomicLong(0)
 
     private val _state = MutableStateFlow(initialState())
     val state: StateFlow<BackupUiState> = _state.asStateFlow()
@@ -129,7 +132,9 @@ class BackupViewModel(
         return true
     }
 
+    /** 刷新备份历史；并发多次刷新时只采纳最后一次请求的结果，避免较早的慢请求覆盖新列表。 */
     fun refreshHistory() {
+        val requestId = historyRequestId.incrementAndGet()
         _state.update { it.copy(historyLoading = true) }
         workScope.launch {
             val history = try {
@@ -137,6 +142,7 @@ class BackupViewModel(
             } catch (_: Exception) {
                 emptyList()
             }
+            if (requestId != historyRequestId.get()) return@launch
             _state.update { it.copy(history = history, historyLoading = false) }
         }
     }
@@ -185,8 +191,17 @@ class BackupViewModel(
         }
     }
 
+    /**
+     * 读取并校验备份文件。恢复联系人进行中时忽略切换，避免清掉当前进度与结果；
+     * 连续选择多个文件时只采纳最后一次校验结果。
+     */
     fun inspectBackup(id: String) {
         if (id.isBlank()) return
+        if (_state.value.restoring) {
+            postMessage(RESTORE_IN_PROGRESS_MESSAGE)
+            return
+        }
+        val requestId = inspectRequestId.incrementAndGet()
         _state.update {
             it.copy(
                 inspecting = true,
@@ -205,6 +220,7 @@ class BackupViewModel(
             } catch (e: Exception) {
                 InspectResult.Failure("无法读取备份文件：${e.message ?: "未知错误"}")
             }
+            if (requestId != inspectRequestId.get()) return@launch
             _state.update { state ->
                 when (result) {
                     is InspectResult.Success -> state.copy(inspecting = false, importPreview = result.preview, importError = null)
@@ -214,7 +230,13 @@ class BackupViewModel(
         }
     }
 
+    /** 清除当前导入选择与结果；恢复联系人进行中时忽略，避免恢复协程把结果写回已清空的状态。 */
     fun clearImport() {
+        if (_state.value.restoring) {
+            postMessage(RESTORE_IN_PROGRESS_MESSAGE)
+            return
+        }
+        inspectRequestId.incrementAndGet()
         cancelRestoreRequested = false
         _state.update {
             it.copy(
@@ -298,7 +320,10 @@ class BackupViewModel(
         return true
     }
 
-    /** 把刚导出的备份另存到系统文件选择器选定的位置（如 SD 卡）；返回 false 表示无法提交。 */
+    /**
+     * 把刚导出的备份另存到系统文件选择器选定的位置（如 SD 卡）；返回 false 表示无法提交。
+     * 历史列表可能尚未刷新完成，此时主动向网关重新拉取一次再定位刚导出的文件。
+     */
     fun saveExportCopy(targetUri: String): Boolean {
         if (targetUri.isBlank()) return false
         val info = (_state.value.exportResult as? ExportResult.Success)?.info
@@ -306,12 +331,17 @@ class BackupViewModel(
             postMessage("请先完成一次备份")
             return false
         }
-        val entry = _state.value.history.firstOrNull { it.fileName == info.fileName }
-        if (entry == null) {
-            postMessage("未找到刚导出的备份文件，请在历史中确认后再试")
-            return false
-        }
         workScope.launch {
+            val cached = _state.value.history.firstOrNull { it.fileName == info.fileName }
+            val entry = cached ?: try {
+                gateway.listHistory().firstOrNull { it.fileName == info.fileName }
+            } catch (_: Exception) {
+                null
+            }
+            if (entry == null) {
+                postMessage("未找到刚导出的备份文件，请在历史中确认后再试")
+                return@launch
+            }
             val ok = try {
                 gateway.copyToUri(entry.id, targetUri)
             } catch (_: Exception) {
@@ -360,7 +390,8 @@ class BackupViewModel(
         if (summary.skipped > 0) parts.add("跳过 ${summary.skipped} 条已存在")
         if (summary.failed > 0) parts.add("失败 ${summary.failed} 条")
         if (summary.cancelled) {
-            val remaining = summary.total - summary.succeeded - summary.updated - summary.skipped - summary.failed
+            val remaining = (summary.total - summary.succeeded - summary.updated - summary.skipped - summary.failed)
+                .coerceAtLeast(0)
             if (remaining > 0) parts.add("未处理 $remaining 条")
             return "已取消恢复：" + parts.joinToString("，")
         }
@@ -368,6 +399,8 @@ class BackupViewModel(
     }
 
     companion object {
+        private const val RESTORE_IN_PROGRESS_MESSAGE = "正在恢复联系人，请稍候或先取消恢复"
+
         fun factory(gateway: BackupGateway, settingsStore: SettingsStore): ViewModelProvider.Factory =
             viewModelFactory {
                 initializer { BackupViewModel(gateway, settingsStore) }

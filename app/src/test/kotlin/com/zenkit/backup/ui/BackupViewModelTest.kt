@@ -21,6 +21,7 @@ import com.zenkit.backup.domain.RestoreStrategy
 import com.zenkit.backup.domain.RestoreSummary
 import com.zenkit.backup.domain.SettingsStore
 import com.zenkit.backup.domain.ThemeMode
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlin.test.Test
@@ -38,7 +39,9 @@ class BackupViewModelTest {
         val exportCalls = mutableListOf<BackupSelection>()
         var exportImpl: (suspend (BackupSelection, (ExportStage) -> Unit) -> ExportResult)? = null
         var history: List<HistoryEntry> = emptyList()
+        var listHistoryImpl: (suspend () -> List<HistoryEntry>)? = null
         var inspectResult: InspectResult = InspectResult.Failure("找不到备份文件")
+        var inspectImpl: (suspend (String) -> InspectResult)? = null
         val restoreCalls = mutableListOf<BackupPayload>()
         val restoreOptions = mutableListOf<RestoreOptions>()
         var restoreResult: RestoreSummary = RestoreSummary(1, 1, 0)
@@ -69,9 +72,9 @@ class BackupViewModelTest {
                 )
         }
 
-        override suspend fun listHistory(): List<HistoryEntry> = history
+        override suspend fun listHistory(): List<HistoryEntry> = listHistoryImpl?.invoke() ?: history
 
-        override suspend fun inspect(id: String): InspectResult = inspectResult
+        override suspend fun inspect(id: String): InspectResult = inspectImpl?.invoke(id) ?: inspectResult
 
         override suspend fun restoreContacts(
             payload: BackupPayload,
@@ -479,5 +482,198 @@ class BackupViewModelTest {
         assertNull(vm.state.value.message)
         vm.notifyMissingPermissions(emptyList())
         assertNull(vm.state.value.message)
+    }
+
+    @Test
+    fun inspectBackupAndClearImportAreBlockedWhileRestoring() {
+        val release = CompletableDeferred<RestoreSummary>()
+        val gateway = FakeGateway().apply {
+            granted.add(DataType.CONTACTS)
+            inspectResult = InspectResult.Success(preview(listOf(ContactRecord("测试甲"))))
+            restoreImpl = { _, _, _, _ -> release.await() }
+        }
+        val vm = viewModel(gateway)
+        vm.onResume()
+        vm.inspectBackup("content://demo")
+        assertNotNull(vm.state.value.importPreview)
+
+        assertTrue(vm.restoreContacts())
+        assertTrue(vm.state.value.restoring)
+
+        // 恢复进行中：切换备份被忽略并提示，当前预览与进度保持不变
+        vm.inspectBackup("content://other")
+        assertEquals("正在恢复联系人，请稍候或先取消恢复", vm.state.value.message?.text)
+        assertNotNull(vm.state.value.importPreview)
+        assertTrue(vm.state.value.restoring)
+        assertEquals(RestoreProgress(0, 1), vm.state.value.restoreProgress)
+
+        // 恢复进行中：清除选择同样被忽略，恢复协程不会被悄悄丢弃
+        vm.clearImport()
+        assertEquals("正在恢复联系人，请稍候或先取消恢复", vm.state.value.message?.text)
+        assertNotNull(vm.state.value.importPreview)
+        assertTrue(vm.state.value.restoring)
+        assertEquals(1, gateway.restoreCalls.size)
+
+        release.complete(RestoreSummary(total = 1, succeeded = 1, failed = 0))
+        val state = vm.state.value
+        assertFalse(state.restoring)
+        assertNull(state.restoreProgress)
+        assertEquals(1, state.restoreSummary?.succeeded)
+        assertEquals("恢复完成：新增 1 条", state.message?.text)
+
+        // 恢复结束后可以正常切换与清除
+        vm.inspectBackup("content://other")
+        assertFalse(vm.state.value.inspecting)
+        vm.clearImport()
+        assertNull(vm.state.value.importPreview)
+    }
+
+    @Test
+    fun inspectKeepsLatestSelectionWhenEarlierRequestFinishesLate() {
+        val first = CompletableDeferred<InspectResult>()
+        val second = CompletableDeferred<InspectResult>()
+        val previewA = preview(listOf(ContactRecord("旧备份")))
+        val previewB = preview(listOf(ContactRecord("新备份")))
+        val gateway = FakeGateway().apply {
+            inspectImpl = { id -> if (id == "content://a") first.await() else second.await() }
+        }
+        val vm = viewModel(gateway)
+        vm.inspectBackup("content://a")
+        assertTrue(vm.state.value.inspecting)
+        vm.inspectBackup("content://b")
+        second.complete(InspectResult.Success(previewB))
+        assertEquals(previewB, vm.state.value.importPreview)
+        assertFalse(vm.state.value.inspecting)
+
+        // 较早的请求随后才返回，不能覆盖新选择的结果
+        first.complete(InspectResult.Success(previewA))
+        assertEquals("新备份", vm.state.value.importPreview?.payload?.contacts?.single()?.displayName)
+        assertFalse(vm.state.value.inspecting)
+
+        // 清除选择后在途校验结果被丢弃，不会重新写回预览或错误
+        val inFlight = CompletableDeferred<InspectResult>()
+        gateway.inspectImpl = { inFlight.await() }
+        vm.inspectBackup("content://c")
+        assertTrue(vm.state.value.inspecting)
+        vm.clearImport()
+        assertFalse(vm.state.value.inspecting)
+        inFlight.complete(InspectResult.Failure("无法读取"))
+        assertNull(vm.state.value.importPreview)
+        assertNull(vm.state.value.importError)
+    }
+
+    @Test
+    fun refreshHistoryKeepsLatestRequestAndHandlesFailure() {
+        val first = CompletableDeferred<List<HistoryEntry>>()
+        val second = CompletableDeferred<List<HistoryEntry>>()
+        var calls = 0
+        val gateway = FakeGateway().apply {
+            listHistoryImpl = {
+                calls++
+                if (calls == 1) first.await() else second.await()
+            }
+        }
+        val vm = viewModel(gateway)
+        assertTrue(vm.state.value.historyLoading)
+        vm.refreshHistory()
+        val fresh = listOf(HistoryEntry("new", "New.zenkitbak", 2L, 20L, BackupCounts(contacts = 1), null))
+        second.complete(fresh)
+        assertEquals(fresh, vm.state.value.history)
+        assertFalse(vm.state.value.historyLoading)
+
+        // 较早的慢请求返回后不应覆盖新列表，也不会把加载态重新置位
+        first.complete(listOf(HistoryEntry("old", "Old.zenkitbak", 1L, 10L, BackupCounts(contacts = 1), null)))
+        assertEquals(fresh, vm.state.value.history)
+        assertFalse(vm.state.value.historyLoading)
+
+        // 列表读取失败时回退为空列表并结束加载态
+        gateway.listHistoryImpl = { throw IllegalStateException("io") }
+        vm.refreshHistory()
+        assertTrue(vm.state.value.history.isEmpty())
+        assertFalse(vm.state.value.historyLoading)
+    }
+
+    @Test
+    fun saveExportCopyFallsBackToFreshHistoryWhenCacheIsEmpty() {
+        val gateway = FakeGateway().apply { granted.addAll(DataType.entries) }
+        val vm = viewModel(gateway)
+        assertTrue(vm.startExport())
+        assertTrue(vm.state.value.history.isEmpty())
+
+        // 导出后历史刷新尚未拿到新文件：另存时主动重新拉取历史定位刚导出的文件
+        val exported = HistoryEntry("id-fresh", "Backup_test.zenkitbak", 1_767_000_000_000, 2048, BackupCounts(contacts = 1), null)
+        gateway.history = listOf(exported)
+        val target = "content://sdcard/Backup_test.zenkitbak"
+        assertTrue(vm.saveExportCopy(target))
+        assertEquals(listOf("id-fresh" to target), gateway.copyCalls)
+        assertEquals("已另存到所选位置：Backup_test.zenkitbak", vm.state.value.message?.text)
+
+        // 重新拉取后仍找不到时给出明确提示且不调用复制
+        gateway.history = emptyList()
+        assertTrue(vm.saveExportCopy(target))
+        assertEquals(1, gateway.copyCalls.size)
+        assertEquals("未找到刚导出的备份文件，请在历史中确认后再试", vm.state.value.message?.text)
+
+        // 拉取历史抛异常时同样按找不到处理，不崩溃
+        gateway.listHistoryImpl = { throw IllegalStateException("io") }
+        assertTrue(vm.saveExportCopy(target))
+        assertEquals(1, gateway.copyCalls.size)
+        assertEquals("未找到刚导出的备份文件，请在历史中确认后再试", vm.state.value.message?.text)
+    }
+
+    @Test
+    fun restoreExceptionIsReportedAsFailedSummaryAndKeepsPreview() {
+        val gateway = FakeGateway().apply {
+            granted.add(DataType.CONTACTS)
+            inspectResult = InspectResult.Success(preview(listOf(ContactRecord("甲"), ContactRecord("乙"))))
+            restoreImpl = { _, _, _, _ -> throw IllegalStateException("provider 异常") }
+        }
+        val vm = viewModel(gateway)
+        vm.onResume()
+        vm.inspectBackup("content://demo")
+        assertTrue(vm.restoreContacts())
+        val state = vm.state.value
+        assertFalse(state.restoring)
+        assertNotNull(state.importPreview)
+        val summary = assertNotNull(state.restoreSummary)
+        assertEquals(2, summary.total)
+        assertEquals(0, summary.succeeded)
+        assertEquals(2, summary.failed)
+        assertEquals(listOf("恢复失败：provider 异常"), summary.failures)
+        assertEquals("恢复完成：新增 0 条，失败 2 条", state.message?.text)
+    }
+
+    @Test
+    fun startExportIgnoresSecondCallWhileAlreadyExporting() {
+        val pending = CompletableDeferred<ExportResult>()
+        val gateway = FakeGateway().apply {
+            granted.addAll(DataType.entries)
+            exportImpl = { _, _ -> pending.await() }
+        }
+        val vm = viewModel(gateway)
+        assertTrue(vm.startExport())
+        assertTrue(vm.state.value.exporting)
+        assertFalse(vm.startExport())
+        assertEquals(1, gateway.exportCalls.size)
+        pending.complete(ExportResult.Failure("备份失败：io"))
+        assertFalse(vm.state.value.exporting)
+        assertEquals("备份失败：io", vm.state.value.message?.text)
+    }
+
+    @Test
+    fun formatRestoreMessageClampsRemainingAndOmitsZeroParts() {
+        val vm = viewModel()
+        // 汇总数据异常时未处理条数不出现负数
+        assertEquals(
+            "已取消恢复：新增 2 条",
+            vm.formatRestoreMessage(RestoreSummary(total = 1, succeeded = 2, failed = 0, cancelled = true)),
+        )
+        assertEquals(
+            "已取消恢复：新增 1 条，更新 1 条，跳过 1 条已存在，失败 1 条，未处理 1 条",
+            vm.formatRestoreMessage(
+                RestoreSummary(total = 5, succeeded = 1, failed = 1, cancelled = true, skipped = 1, updated = 1),
+            ),
+        )
+        assertEquals("恢复完成：新增 0 条", vm.formatRestoreMessage(RestoreSummary(total = 0, succeeded = 0, failed = 0)))
     }
 }
