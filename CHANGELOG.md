@@ -7,15 +7,18 @@
 ### 变更
 - 界面按 ZenKit v2（ColorOS 风格）标准升级：补全语义色与分层容器色板（浅色 / 深色）、卡片 24dp / 行 20dp / 标签 12dp / 胶囊 999dp 圆角、系统栏透明与冷启动窗口底色（`values` / `values-night` 资源）；统一按压回弹弹簧、触感反馈与点击热区（`tappable`），列表与卡片错峰入场（`staggeredAppear`），标签切换按方向滑动淡入，导入 / 历史 / 权限页内容切换统一淡入放大过渡，底部导航改为悬浮圆角胶囊。
 - 首页、导入、历史、设置与权限引导页补齐骨架屏加载态（导入校验、历史读取）、流光进度条、数字滚动统计与恢复结果三联统计；固定高度按钮与分段控件随系统字体缩放适度增高（上限 1.5 倍）。
-- 联系人恢复新增去重：按规范化姓名与号码判断，本机已存在及本批次已恢复的联系人会跳过而不重复写入（号码重合即视为同一联系人；姓名仅在至少一侧无号码时参与比较），只跳过不合并、不覆盖；`RestoreSummary` 新增 `skipped`，恢复提示与导入结果卡片展示新增 / 跳过 / 失败三项统计。
+- 联系人恢复新增去重：按规范化姓名与号码判断，本机已存在及本批次已恢复的联系人默认跳过而不重复写入（号码重合即视为同一联系人；姓名仅在至少一侧无号码时参与比较）；`RestoreSummary` 新增 `skipped`，恢复提示与导入结果卡片展示新增 / 跳过 / 失败三项统计。
+- 导入恢复增强：预览卡片新增联系人明细列表（最多展示 5 条姓名 / 号码 / 邮箱 / 单位，其余提示一并处理）；新增「跳过已存在 / 覆盖已存在」恢复策略，覆盖时仅替换本机首个 RawContact 的姓名、号码、邮箱、单位、地址与备注并保留头像等本机字段，备份内重复条目仍跳过，`RestoreSummary` 新增 `updated` 与 `cancelled`；恢复过程实时展示进度条与已处理 / 总数并支持「取消恢复」，取消后未处理条目不记为失败，结果卡片区分完成、部分完成、全部跳过与已取消。
+- 完整性校验增强：`checksums.sha256` 与 `manifest.json` 独立交叉校验，校验清单路径必须恰好等于 `manifest.json` 与清单声明的数据文件（拒绝缺行、多行与未声明条目），增加 `manifest.json` 自身哈希校验，清单与校验值、实际内容三者必须一致；补充 formatVersion 0 / 2、CRLF、大写十六进制、二进制标记 `*`、格式错误 / 重复行、声明文件缺失等兼容与异常用例。
+- 设置新增「动态取色（Material You）」可选开关（默认关闭，Android 12 以下禁用并提示，开启后主视觉渐变与光晕跟随系统主色）；备份完成卡片新增「另存到其他位置 / SD 卡」，通过系统文件选择器选择目标位置并复制归档内容。
 - 备份历史支持重命名与删除：历史卡片新增「重命名」「删除」操作与二次确认对话框；重命名自动清洗非法字符并补全 `.zenkitbak` 后缀，重名或无效输入给出明确提示；删除仅移除本机备份文件，不影响系统里的原始数据；MediaStore 与旧版目录文件均支持。
 - 用户可见的备份目录与文件名去掉 ZenKit 前缀：新备份写入 `Documents/Backup/`、文件名前缀 `Backup_`；旧版 `Documents/ZenKitBackup/` 目录与 `ZenKitBackup_*.zenkitbak` 文件继续被列出并可正常读取恢复。
 - 启动图标接入 ZenKit v2 图标包 `backup` 正式资产（胡桃棕 #96663C，圆润云朵剪影 + 向上箭头镂空）：432×432 自适应前景 / 背景 PNG（`mipmap-xxxhdpi`）、五档密度 `ic_launcher.png` / `ic_launcher_round.png` 兜底与 `mipmap-anydpi-v26` 自适应配置，移除原有占位矢量 drawable；设置页「应用图标」说明同步更新；图标包未提供 monochrome 单色层，未接入 API 33+ 主题图标。
 
 ### 验证
-- 上一轮已验证：JVM 单元测试 56 项全部通过（新增 `ContactDedupeTest` 10 项、`UiMetricsTest` 4 项，并补充恢复去重的 ViewModel 与网关用例），`:app:assembleDebug` 构建成功。
-- 本轮新增的目录/文件名去前缀与历史重命名/删除改动在收尾时按要求中止了构建与单测，尚未完成验证（最近一次运行编译通过，61 项单测中 2 项大小写后缀用例失败，已改用小写比较修复但未复跑），下轮需重新执行 `:app:testDebugUnitTest :app:assembleDebug`。
-- 界面改版本轮未做上机 / 模拟器实测，视觉与动效验收留待统一安排；上一轮 MVP 实测见 [docs/emulator-verification.md](docs/emulator-verification.md)。
+- 本轮已完成验证：JVM 单元测试 72 项全部通过（`AndroidBackupGatewayTest` 10、`BackupSettingsCodecTest` 4、`BackupFormatTest` 16、`ContactDedupeTest` 12、`MiniJsonTest` 4、`VCardCodecTest` 7、`BackupViewModelTest` 15、`UiMetricsTest` 4），`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均成功。
+- 上一轮的目录 / 文件名去前缀与历史重命名 / 删除改动已补跑验证：2 项大小写后缀用例失败系测试字面量把 `.zenkitbak` 误写为 `.zenkibak`，修正测试后 61 项通过并单独提交修复。
+- 界面改版、动态取色与 SAF 另存等新改动未做上机 / 模拟器实测，视觉、动效与系统文件选择器交互验收留待统一安排；上一轮 MVP 实测见 [docs/emulator-verification.md](docs/emulator-verification.md)。
 
 ### 计划
 - 详情见 [TODO.md](TODO.md)。
