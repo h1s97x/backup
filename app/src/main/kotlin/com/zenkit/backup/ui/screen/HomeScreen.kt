@@ -386,6 +386,11 @@ fun HomeScreen(
                             description = result.message,
                             tone = StatusTone.ERROR,
                         )
+                        is ExportResult.Cancelled -> StatusCard(
+                            title = "备份已取消",
+                            description = result.message,
+                            tone = StatusTone.WARNING,
+                        )
                         null -> Spacer(Modifier.height(1.dp))
                     }
                 }

@@ -226,6 +226,9 @@ data class ExportInfo(
 sealed interface ExportResult {
     data class Success(val info: ExportInfo) : ExportResult
     data class Failure(val message: String) : ExportResult
+
+    /** 用户取消或任务被中断：已完成的条目保留在检查点里，可下次续传。 */
+    data class Cancelled(val message: String) : ExportResult
 }
 
 data class ImportPreview(

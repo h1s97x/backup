@@ -212,6 +212,7 @@ class BackupViewModel(
                     refreshHistory()
                 }
                 is ExportResult.Failure -> postMessage(result.message)
+                is ExportResult.Cancelled -> postMessage(result.message)
             }
         }
         return true

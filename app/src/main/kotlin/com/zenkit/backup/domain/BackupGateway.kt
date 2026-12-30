@@ -30,6 +30,56 @@ interface BackupGateway {
 
     /** 把指定备份另存到系统文件选择器返回的目标 URI（SD 卡 / 下载目录等）；失败返回 false。 */
     suspend fun copyToUri(id: String, targetUri: String): Boolean
+
+    /**
+     * 任务化导出：可上报阶段与任务状态、支持取消，并在中断后通过导出检查点续传
+     * （已校验通过的条目直接复用，不再重新读取设备数据）。默认实现退化为一次性导出。
+     */
+    suspend fun exportTask(
+        selection: BackupSelection,
+        password: String? = null,
+        onProgress: (ExportStage) -> Unit = {},
+        onTaskUpdate: (BackupTask) -> Unit = {},
+        isCancelled: () -> Boolean = { false },
+    ): ExportResult = export(selection, password, onProgress)
+
+    /** 尚未完成、可续传的导出检查点（含已完成条目）；没有则返回 null。 */
+    suspend fun pendingExportTask(): ExportCheckpoint? = null
+
+    /** 丢弃导出检查点与续传暂存文件；当前环境不支持或没有检查点时返回 false。 */
+    suspend fun discardExportTask(): Boolean = false
+
+    /** 恢复预演：只读列出将新增 / 覆盖 / 跳过 / 冲突的条目与受影响应用，不写入任何数据。 */
+    suspend fun planRestore(
+        payload: BackupPayload,
+        options: RestoreOptions = RestoreOptions(),
+    ): RestorePlan = RestorePlan.unavailable(payload.contacts.size, "当前环境不支持恢复预演")
+
+    /**
+     * 任务化恢复：按预演计划执行，逐条记录结果并生成回滚日志；
+     * [backupId] 非空时沿用同一次恢复的持久化状态（续跑或 [retryFailedOnly] 重试失败项）。
+     */
+    suspend fun restoreTask(
+        payload: BackupPayload,
+        options: RestoreOptions = RestoreOptions(),
+        backupId: String = "",
+        fileName: String = "",
+        retryFailedOnly: Boolean = false,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+        onTaskUpdate: (BackupTask) -> Unit = {},
+        isCancelled: () -> Boolean = { false },
+    ): RestoreTaskResult = RestoreTaskResult(
+        summary = restoreContacts(payload, options, onProgress, isCancelled),
+        journal = RestoreJournal.fresh(payload.contacts.size),
+        undoLog = RestoreUndoLog(),
+    )
+
+    /** 最近一次恢复任务的持久化状态（含逐条日志与回滚日志）；没有则返回 null。 */
+    suspend fun pendingRestoreTask(): RestoreTaskState? = null
+
+    /** 回滚最近一次恢复：撤销本应用在本次恢复中写入的内容。 */
+    suspend fun rollbackRestore(isCancelled: () -> Boolean = { false }): RollbackSummary =
+        RollbackSummary(supported = false, message = "当前环境不支持回滚")
 }
 
 interface SettingsStore {

@@ -6,6 +6,8 @@ import com.zenkit.backup.data.AndroidBackupGateway
 import com.zenkit.backup.data.AndroidContactRestorer
 import com.zenkit.backup.data.AndroidDeviceDataSource
 import com.zenkit.backup.data.AndroidPermissionChecker
+import com.zenkit.backup.data.FileExportCheckpointStore
+import com.zenkit.backup.data.PreferencesRestoreTaskStore
 import com.zenkit.backup.data.PreferencesSettingsStore
 import com.zenkit.backup.data.SharedPreferencesStore
 import com.zenkit.backup.domain.BackupGateway
@@ -16,20 +18,25 @@ import java.io.File
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
 
+    private val keyValueStore by lazy {
+        SharedPreferencesStore(appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
+    }
+
     val settingsStore: SettingsStore by lazy {
-        PreferencesSettingsStore(
-            SharedPreferencesStore(appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)),
-        )
+        PreferencesSettingsStore(keyValueStore)
     }
 
     val gateway: BackupGateway by lazy {
+        val spoolDir = File(appContext.cacheDir, "backup-spool")
         AndroidBackupGateway(
             appVersion = BuildConfig.VERSION_NAME,
             permissionChecker = AndroidPermissionChecker(appContext),
             source = AndroidDeviceDataSource(appContext),
             fileStore = AndroidBackupFileStore(appContext),
             contactRestorer = AndroidContactRestorer(appContext),
-            spoolDir = File(appContext.cacheDir, "backup-spool"),
+            spoolDir = spoolDir,
+            checkpointStore = FileExportCheckpointStore(spoolDir, keyValueStore),
+            restoreTaskStore = PreferencesRestoreTaskStore(keyValueStore),
         )
     }
 

@@ -8,19 +8,36 @@ import com.zenkit.backup.domain.BackupGateway
 import com.zenkit.backup.domain.BackupPayload
 import com.zenkit.backup.domain.BackupPermissions
 import com.zenkit.backup.domain.BackupSelection
+import com.zenkit.backup.domain.BackupTask
 import com.zenkit.backup.domain.CalendarEventRecord
 import com.zenkit.backup.domain.CallLogRecord
 import com.zenkit.backup.domain.ContactRecord
 import com.zenkit.backup.domain.DataType
+import com.zenkit.backup.domain.ExportCheckpoint
+import com.zenkit.backup.domain.ExportCheckpointStore
 import com.zenkit.backup.domain.ExportInfo
 import com.zenkit.backup.domain.ExportResult
+import com.zenkit.backup.domain.ExportResume
 import com.zenkit.backup.domain.ExportStage
+import com.zenkit.backup.domain.ExportStageEntry
 import com.zenkit.backup.domain.HistoryEntry
 import com.zenkit.backup.domain.InspectOutcome
 import com.zenkit.backup.domain.InspectResult
+import com.zenkit.backup.domain.PreparedEntry
+import com.zenkit.backup.domain.RestoreJournal
 import com.zenkit.backup.domain.RestoreOptions
+import com.zenkit.backup.domain.RestorePlan
+import com.zenkit.backup.domain.RestoreRollbackPlanner
 import com.zenkit.backup.domain.RestoreSummary
+import com.zenkit.backup.domain.RestoreTaskRequest
+import com.zenkit.backup.domain.RestoreTaskResult
+import com.zenkit.backup.domain.RestoreTaskState
+import com.zenkit.backup.domain.RestoreTaskStore
+import com.zenkit.backup.domain.RestoreUndoLog
+import com.zenkit.backup.domain.RollbackSummary
 import com.zenkit.backup.domain.SmsRecord
+import com.zenkit.backup.domain.TaskStageStatus
+import com.zenkit.backup.domain.TaskStatus
 import com.zenkit.backup.domain.WrittenArchive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -36,6 +53,8 @@ class AndroidBackupGateway(
     private val contactRestorer: ContactRestorer,
     private val now: () -> Long = System::currentTimeMillis,
     private val spoolDir: File = File(System.getProperty("java.io.tmpdir") ?: "."),
+    private val checkpointStore: ExportCheckpointStore? = null,
+    private val restoreTaskStore: RestoreTaskStore? = null,
 ) : BackupGateway {
 
     override fun isPermissionGranted(type: DataType): Boolean =
@@ -46,48 +65,165 @@ class AndroidBackupGateway(
         password: String?,
         onProgress: (ExportStage) -> Unit,
     ): ExportResult = withContext(Dispatchers.IO) {
+        runExport(
+            selection = selection,
+            password = password,
+            onProgress = onProgress,
+            onTaskUpdate = {},
+            isCancelled = { false },
+            resume = false,
+        )
+    }
+
+    override suspend fun exportTask(
+        selection: BackupSelection,
+        password: String?,
+        onProgress: (ExportStage) -> Unit,
+        onTaskUpdate: (BackupTask) -> Unit,
+        isCancelled: () -> Boolean,
+    ): ExportResult = withContext(Dispatchers.IO) {
+        runExport(
+            selection = selection,
+            password = password,
+            onProgress = onProgress,
+            onTaskUpdate = onTaskUpdate,
+            isCancelled = isCancelled,
+            resume = true,
+        )
+    }
+
+    override suspend fun pendingExportTask(): ExportCheckpoint? = withContext(Dispatchers.IO) {
+        val store = checkpointStore ?: return@withContext null
         try {
-            if (!selection.hasAny) {
-                return@withContext ExportResult.Failure("请至少选择一项要备份的数据")
+            store.load()?.takeIf { it.entries.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    override suspend fun discardExportTask(): Boolean = withContext(Dispatchers.IO) {
+        val store = checkpointStore ?: return@withContext false
+        try {
+            store.clear()
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * 导出主流程。[resume] 为 true 时启用检查点：
+     * 已校验通过的条目直接复用（不重新读取设备数据），每完成一类数据就把条目数、大小与
+     * SHA-256 写入检查点；取消或失败时保留检查点与暂存文件，下次导出时续传。
+     */
+    private fun runExport(
+        selection: BackupSelection,
+        password: String?,
+        onProgress: (ExportStage) -> Unit,
+        onTaskUpdate: (BackupTask) -> Unit,
+        isCancelled: () -> Boolean,
+        resume: Boolean,
+    ): ExportResult {
+        if (!selection.hasAny) {
+            return ExportResult.Failure("请至少选择一项要备份的数据")
+        }
+        if (password != null) {
+            val error = BackupCrypto.validatePassword(password)
+            if (error != null) return ExportResult.Failure(error)
+        }
+        for (type in DataType.entries) {
+            if (selection.isSelected(type) && !isPermissionGranted(type)) {
+                return ExportResult.Failure("缺少「${permissionLabel(type)}」所需权限，请先在权限引导中完成授权")
             }
-            if (password != null) {
-                val error = BackupCrypto.validatePassword(password)
-                if (error != null) return@withContext ExportResult.Failure(error)
-            }
+        }
+        val store = if (resume) checkpointStore else null
+        val startedAt = now()
+        val existing = store?.let { runCatching { it.load() }.getOrNull() }?.takeIf { it.matches(selection) }
+        var checkpoint = existing ?: ExportCheckpoint(
+            taskId = "export-$startedAt",
+            selection = selection,
+            createdAt = startedAt,
+            updatedAt = startedAt,
+        )
+        var task = BackupTask.export(checkpoint.taskId, selection, checkpoint.createdAt)
+            .copy(resumable = store != null)
+        val reusable = if (store != null) {
+            ExportResume.reusable(existing, selection) { entry -> store.verify(entry) }
+        } else {
+            emptyMap()
+        }
+        if (reusable.isNotEmpty()) {
+            task = task.copy(
+                stages = task.stages.map { stage ->
+                    val entry = reusable[DataType.fromKey(stage.key)] ?: return@map stage
+                    stage.copy(
+                        status = TaskStageStatus.REUSED,
+                        count = entry.count,
+                        bytes = entry.bytes,
+                        detail = "已校验并复用",
+                    )
+                },
+            )
+            onTaskUpdate(task.withStatus(TaskStatus.RUNNING, "正在续传：${reusable.size} 项已校验通过并复用"))
+        } else {
+            onTaskUpdate(task.withStatus(TaskStatus.RUNNING, "正在读取数据"))
+        }
+        val prepared = LinkedHashMap<DataType, PreparedEntry>()
+        var contacts: List<ContactRecord> = emptyList()
+        var sms: List<SmsRecord> = emptyList()
+        var callLogs: List<CallLogRecord> = emptyList()
+        var events: List<CalendarEventRecord> = emptyList()
+        try {
             for (type in DataType.entries) {
-                if (selection.isSelected(type) && !isPermissionGranted(type)) {
-                    return@withContext ExportResult.Failure("缺少「${permissionLabel(type)}」所需权限，请先在权限引导中完成授权")
+                if (!selection.isSelected(type)) continue
+                val reused = reusable[type]
+                val reusedFile = if (reused != null && store != null) store.resolve(reused) else null
+                if (reused != null && reusedFile != null) {
+                    prepared[type] = PreparedEntry(type, reusedFile, reused.bytes, reused.sha256, reused.count)
+                    continue
                 }
+                if (isCancelled()) {
+                    return cancelExport(store, checkpoint, task, onTaskUpdate)
+                }
+                onProgress(readingStage(type))
+                task = task.withStage(type.key) { it.copy(status = TaskStageStatus.RUNNING) }
+                onTaskUpdate(task)
+                when (type) {
+                    DataType.CONTACTS -> contacts = source.readContacts()
+                    DataType.SMS -> sms = source.readSms()
+                    DataType.CALL_LOGS -> callLogs = source.readCallLogs()
+                    DataType.CALENDAR -> events = source.readCalendarEvents()
+                }
+                val payload = BackupPayload(contacts, sms, callLogs, events)
+                var count = payload.count(type)
+                var bytes = 0L
+                if (store != null) {
+                    val entry = BackupFormat.prepareEntry(
+                        type = type,
+                        payload = payload,
+                        spoolDir = store.spoolDir(),
+                        fileName = resumeFileName(checkpoint.createdAt, type),
+                    )
+                    prepared[type] = entry
+                    count = entry.count
+                    bytes = entry.sizeBytes
+                    checkpoint = checkpoint.withEntry(
+                        ExportStageEntry(type, entry.count, entry.sizeBytes, entry.sha256, entry.file.name),
+                        now(),
+                    )
+                    store.save(checkpoint)
+                }
+                task = task.withStage(type.key) {
+                    it.copy(status = TaskStageStatus.DONE, count = count, bytes = bytes)
+                }
+                onTaskUpdate(task)
             }
-            val contacts: List<ContactRecord>
-            if (selection.isSelected(DataType.CONTACTS)) {
-                onProgress(ExportStage.READING_CONTACTS)
-                contacts = source.readContacts()
-            } else {
-                contacts = emptyList()
-            }
-            val sms: List<SmsRecord>
-            if (selection.isSelected(DataType.SMS)) {
-                onProgress(ExportStage.READING_SMS)
-                sms = source.readSms()
-            } else {
-                sms = emptyList()
-            }
-            val callLogs: List<CallLogRecord>
-            if (selection.isSelected(DataType.CALL_LOGS)) {
-                onProgress(ExportStage.READING_CALL_LOGS)
-                callLogs = source.readCallLogs()
-            } else {
-                callLogs = emptyList()
-            }
-            val events: List<CalendarEventRecord>
-            if (selection.isSelected(DataType.CALENDAR)) {
-                onProgress(ExportStage.READING_CALENDAR)
-                events = source.readCalendarEvents()
-            } else {
-                events = emptyList()
+            if (isCancelled()) {
+                return cancelExport(store, checkpoint, task, onTaskUpdate)
             }
             onProgress(ExportStage.PACKING)
+            task = task.withStage(BackupTask.STAGE_PACKING) { it.copy(status = TaskStageStatus.RUNNING) }
+            onTaskUpdate(task)
             val createdAt = now()
             val payload = BackupPayload(contacts = contacts, sms = sms, callLogs = callLogs, calendarEvents = events)
             val request = BackupArchiveBuildRequest(
@@ -98,13 +234,28 @@ class AndroidBackupGateway(
                 device = source.deviceInfo(),
             )
             onProgress(ExportStage.SAVING)
+            task = task.withStage(BackupTask.STAGE_SAVING) { it.copy(status = TaskStageStatus.RUNNING) }
+            onTaskUpdate(task)
             val fileName = BackupFiles.generateFileName(createdAt)
             var written: WrittenArchive? = null
             fileStore.writeBackup(fileName) { out ->
-                written = BackupFormat.writeArchive(request, out, spoolDir, password)
+                written = BackupFormat.writeArchive(
+                    request = request,
+                    output = out,
+                    spoolDir = store?.spoolDir() ?: spoolDir,
+                    password = password,
+                    prepared = prepared,
+                )
             }
             val archive = written ?: throw IOException("备份写入未完成")
-            ExportResult.Success(
+            store?.clear()
+            task = task
+                .withStage(BackupTask.STAGE_PACKING) { it.copy(status = TaskStageStatus.DONE) }
+                .withStage(BackupTask.STAGE_SAVING) {
+                    it.copy(status = TaskStageStatus.DONE, bytes = archive.sizeBytes)
+                }
+            onTaskUpdate(task.withStatus(TaskStatus.COMPLETED, "备份完成", now()))
+            return ExportResult.Success(
                 ExportInfo(
                     fileName = fileName,
                     sizeBytes = archive.sizeBytes,
@@ -113,14 +264,53 @@ class AndroidBackupGateway(
                     createdAt = createdAt,
                     location = fileStore.locationLabel,
                     encrypted = password != null,
+                    files = archive.manifest.files,
                 ),
             )
         } catch (_: SecurityException) {
-            ExportResult.Failure("读取数据时权限被拒绝，请重新完成授权后再试")
+            return failExport(store, checkpoint, task, onTaskUpdate, "读取数据时权限被拒绝，请重新完成授权后再试")
         } catch (e: Exception) {
-            ExportResult.Failure("备份失败：${e.message ?: "未知错误"}")
+            return failExport(store, checkpoint, task, onTaskUpdate, "备份失败：${e.message ?: "未知错误"}")
         }
     }
+
+    private fun cancelExport(
+        store: ExportCheckpointStore?,
+        checkpoint: ExportCheckpoint,
+        task: BackupTask,
+        onTaskUpdate: (BackupTask) -> Unit,
+    ): ExportResult {
+        val message = "备份已取消，已完成的条目可在下次备份时校验复用"
+        if (store != null) {
+            runCatching { store.save(checkpoint.withStatus(TaskStatus.CANCELLED, now())) }
+        }
+        onTaskUpdate(task.withStatus(TaskStatus.CANCELLED, message, now()))
+        return ExportResult.Cancelled(message)
+    }
+
+    private fun failExport(
+        store: ExportCheckpointStore?,
+        checkpoint: ExportCheckpoint,
+        task: BackupTask,
+        onTaskUpdate: (BackupTask) -> Unit,
+        message: String,
+    ): ExportResult {
+        if (store != null) {
+            runCatching { store.save(checkpoint.withStatus(TaskStatus.FAILED, now())) }
+        }
+        onTaskUpdate(task.withStatus(TaskStatus.FAILED, message, now()))
+        return ExportResult.Failure(message)
+    }
+
+    private fun readingStage(type: DataType): ExportStage = when (type) {
+        DataType.CONTACTS -> ExportStage.READING_CONTACTS
+        DataType.SMS -> ExportStage.READING_SMS
+        DataType.CALL_LOGS -> ExportStage.READING_CALL_LOGS
+        DataType.CALENDAR -> ExportStage.READING_CALENDAR
+    }
+
+    /** 续传暂存文件名：与检查点的创建时间绑定，保证同一次任务重跑时落到同一个文件。 */
+    private fun resumeFileName(createdAt: Long, type: DataType): String = "resume-$createdAt-${type.key}.tmp"
 
     override suspend fun listHistory(): List<HistoryEntry> = withContext(Dispatchers.IO) {
         val metas = try {
@@ -182,6 +372,157 @@ class AndroidBackupGateway(
         } catch (e: Exception) {
             RestoreSummary(payload.contacts.size, 0, payload.contacts.size, listOf("恢复失败：${e.message ?: "未知错误"}"))
         }
+    }
+
+    override suspend fun planRestore(
+        payload: BackupPayload,
+        options: RestoreOptions,
+    ): RestorePlan = withContext(Dispatchers.IO) {
+        if (payload.contacts.isEmpty()) return@withContext RestorePlan()
+        if (!isPermissionGranted(DataType.CONTACTS)) {
+            return@withContext RestorePlan.unavailable(payload.contacts.size, "缺少通讯录读写权限，无法预演")
+        }
+        try {
+            contactRestorer.plan(payload.contacts, options)
+        } catch (_: SecurityException) {
+            RestorePlan.unavailable(payload.contacts.size, "读取本机联系人时权限被拒绝")
+        } catch (e: Exception) {
+            RestorePlan.unavailable(payload.contacts.size, "读取本机联系人失败：${e.message ?: "未知错误"}")
+        }
+    }
+
+    override suspend fun restoreTask(
+        payload: BackupPayload,
+        options: RestoreOptions,
+        backupId: String,
+        fileName: String,
+        retryFailedOnly: Boolean,
+        onProgress: (done: Int, total: Int) -> Unit,
+        onTaskUpdate: (BackupTask) -> Unit,
+        isCancelled: () -> Boolean,
+    ): RestoreTaskResult = withContext(Dispatchers.IO) {
+        val total = payload.contacts.size
+        if (total == 0) {
+            return@withContext RestoreTaskResult(RestoreSummary(0, 0, 0), RestoreJournal.fresh(0), RestoreUndoLog())
+        }
+        if (!isPermissionGranted(DataType.CONTACTS)) {
+            return@withContext RestoreTaskResult(
+                summary = RestoreSummary(total, 0, total, listOf("缺少通讯录读写权限")),
+                journal = RestoreJournal.fresh(total),
+                undoLog = RestoreUndoLog(),
+            )
+        }
+        val store = if (backupId.isNotBlank()) restoreTaskStore else null
+        val persisted = store?.let { runCatching { it.load() }.getOrNull() }?.takeIf {
+            it.backupId == backupId && it.journal.total == total && it.strategy == options.strategy
+        }
+        val journal = persisted?.journal ?: RestoreJournal.fresh(total)
+        val undo = persisted?.undoLog ?: RestoreUndoLog()
+        val startedAt = now()
+        var task = BackupTask.restore("restore-$startedAt", total, startedAt).copy(resumable = store != null)
+        onTaskUpdate(task.withStatus(TaskStatus.RUNNING, "正在恢复联系人"))
+        val result = try {
+            contactRestorer.restoreTask(
+                RestoreTaskRequest(
+                    contacts = payload.contacts,
+                    options = options,
+                    journal = journal,
+                    undoLog = undo,
+                    retryFailedOnly = retryFailedOnly,
+                    onProgress = onProgress,
+                    onCheckpoint = { currentJournal, currentUndo ->
+                        store?.save(
+                            RestoreTaskState(
+                                backupId = backupId,
+                                fileName = fileName,
+                                strategy = options.strategy,
+                                journal = currentJournal,
+                                undoLog = currentUndo,
+                                updatedAt = now(),
+                            ),
+                        )
+                    },
+                    isCancelled = isCancelled,
+                ),
+            )
+        } catch (_: SecurityException) {
+            RestoreTaskResult(RestoreSummary(total, 0, total, listOf("缺少通讯录读写权限")), journal, undo)
+        } catch (e: Exception) {
+            RestoreTaskResult(
+                RestoreSummary(total, 0, total, listOf("恢复失败：${e.message ?: "未知错误"}")),
+                journal,
+                undo,
+            )
+        }
+        if (store != null) {
+            runCatching {
+                store.save(
+                    RestoreTaskState(backupId, fileName, options.strategy, result.journal, result.undoLog, now()),
+                )
+            }
+        }
+        val pending = result.journal.pendingIndices.size
+        val status = when {
+            result.summary.cancelled -> TaskStatus.CANCELLED
+            pending > 0 -> TaskStatus.PAUSED
+            else -> TaskStatus.COMPLETED
+        }
+        val message = when (status) {
+            TaskStatus.CANCELLED -> "已取消，剩余 $pending 项可在下次继续恢复"
+            TaskStatus.PAUSED -> "已暂停，剩余 $pending 项待处理"
+            else -> if (result.journal.failedCount > 0) {
+                "恢复完成，${result.journal.failedCount} 项失败可单独重试"
+            } else {
+                "恢复完成"
+            }
+        }
+        val stageStatus = when (status) {
+            TaskStatus.CANCELLED -> TaskStageStatus.CANCELLED
+            TaskStatus.PAUSED -> TaskStageStatus.PENDING
+            else -> TaskStageStatus.DONE
+        }
+        task = task.withStage(BackupTask.STAGE_RESTORE_CONTACTS) {
+            it.copy(status = stageStatus, count = result.journal.processedCount, detail = message)
+        }
+        onTaskUpdate(task.withStatus(status, message, now()))
+        result
+    }
+
+    override suspend fun pendingRestoreTask(): RestoreTaskState? = withContext(Dispatchers.IO) {
+        val store = restoreTaskStore ?: return@withContext null
+        try {
+            store.load()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    override suspend fun rollbackRestore(isCancelled: () -> Boolean): RollbackSummary = withContext(Dispatchers.IO) {
+        val store = restoreTaskStore
+            ?: return@withContext RollbackSummary(supported = false, message = "当前环境不支持回滚")
+        val state = try {
+            store.load()
+        } catch (_: Exception) {
+            null
+        } ?: return@withContext RollbackSummary(message = "没有可回滚的恢复记录")
+        if (state.undoLog.isEmpty) return@withContext RollbackSummary(message = "没有可回滚的恢复记录")
+        val ops = RestoreRollbackPlanner.plan(state.undoLog)
+        val summary = try {
+            contactRestorer.rollback(ops, isCancelled)
+        } catch (_: SecurityException) {
+            RollbackSummary(failed = ops.size, failures = listOf("回滚时权限被拒绝"), message = "回滚失败")
+        } catch (e: Exception) {
+            RollbackSummary(
+                failed = ops.size,
+                failures = listOf("回滚失败：${e.message ?: "未知错误"}"),
+                message = "回滚失败",
+            )
+        }
+        // 全部撤销成功才清除记录；存在失败项时保留日志，便于用户再次回滚。
+        if (summary.succeeded) {
+            runCatching { store.clear() }
+        }
+        summary
     }
 
     override suspend fun deleteBackup(id: String): Boolean = withContext(Dispatchers.IO) {
