@@ -6,6 +6,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -602,24 +603,40 @@ class BackupFormatTest {
     }
 
     @Test
-    fun inspectRejectsUndeclaredPayloadFileAndMissingContactsDeclaration() {
+    fun inspectAcceptsSubsetWithoutContactsAndOnlyPacksSelectedTypes() {
+        val payload = samplePayload()
+        val smsOnly = build(
+            payload = payload,
+            selection = BackupSelection(contacts = false, sms = true, callLogs = false, calendar = false),
+        )
+        val entries = readZip(smsOnly.bytes)
+        assertEquals(listOf("manifest.json", "checksums.sha256", "sms.json"), entries.keys.toList())
+        assertFalse(entries.containsKey("contacts.vcf"))
+        assertEquals(listOf(DataType.SMS), smsOnly.manifest.files.map { it.type })
+
+        val outcome = BackupFormat.inspect(smsOnly.bytes, "sms-only.zenkitbak")
+        assertTrue(outcome is InspectOutcome.Success)
+        assertEquals(BackupCounts(sms = payload.sms.size), outcome.preview.counts)
+        assertTrue(outcome.preview.payload.contacts.isEmpty())
+        assertEquals(payload.sms, outcome.preview.payload.sms)
+
+        val calendarOnly = build(
+            payload = payload,
+            selection = BackupSelection(contacts = false, sms = false, callLogs = false, calendar = true),
+        )
+        val calendarOutcome = BackupFormat.inspect(calendarOnly.bytes, "calendar-only.zenkitbak")
+        assertTrue(calendarOutcome is InspectOutcome.Success)
+        assertEquals(BackupCounts(calendarEvents = payload.calendarEvents.size), calendarOutcome.preview.counts)
+    }
+
+    @Test
+    fun inspectRejectsUndeclaredPayloadFile() {
         val onlyContacts = build(selection = BackupSelection(sms = false, callLogs = false, calendar = false))
         val withExtra = readZip(onlyContacts.bytes)
         withExtra["sms.json"] = "[]".toByteArray()
         val r1 = BackupFormat.inspect(writeZip(withExtra), "undeclared-payload.zenkitbak")
         assertTrue(r1 is InspectOutcome.Failure)
         assertEquals("归档包含未在清单中声明的数据文件：sms.json", r1.message)
-
-        val noContacts = readZip(onlyContacts.bytes)
-        noContacts.remove("contacts.vcf")
-        val manifestMap = LinkedHashMap<String, Any?>(
-            MiniJson.parseObject(noContacts["manifest.json"]!!.toString(Charsets.UTF_8))!!,
-        )
-        filesOf(manifestMap).removeAll { it["path"] == "contacts.vcf" }
-        noContacts["manifest.json"] = MiniJson.stringify(manifestMap, pretty = true).toByteArray(Charsets.UTF_8)
-        val r2 = BackupFormat.inspect(writeZip(noContacts), "no-contacts.zenkitbak")
-        assertTrue(r2 is InspectOutcome.Failure)
-        assertEquals("备份清单缺少联系人数据文件", r2.message)
     }
 
     @Test
@@ -739,6 +756,13 @@ class BackupFormatTest {
         assertEquals(
             BackupCounts(2, 2, 0, 1),
             BackupFormat.selectedCounts(payload, BackupSelection(callLogs = false)),
+        )
+        assertEquals(
+            BackupCounts(0, 2, 0, 0),
+            BackupFormat.selectedCounts(
+                payload,
+                BackupSelection(contacts = false, sms = true, callLogs = false, calendar = false),
+            ),
         )
         assertEquals(
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",

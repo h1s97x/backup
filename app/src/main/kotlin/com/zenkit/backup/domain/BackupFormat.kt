@@ -489,6 +489,9 @@ object BackupFormat {
             if (manifest.formatVersion != FORMAT_VERSION) {
                 return InspectOutcome.Failure("不支持的备份格式版本：v${manifest.formatVersion}")
             }
+            if (manifest.files.isEmpty()) {
+                return InspectOutcome.Failure("备份清单未包含任何数据文件")
+            }
             val seenPaths = mutableSetOf<String>()
             for (file in manifest.files) {
                 if (entryName(file.type) != file.path) {
@@ -510,9 +513,6 @@ object BackupFormat {
                 if (entries.containsKey(path) && manifest.files.none { it.path == path }) {
                     return InspectOutcome.Failure("归档包含未在清单中声明的数据文件：$path")
                 }
-            }
-            if (manifest.files.none { it.type == DataType.CONTACTS }) {
-                return InspectOutcome.Failure("备份清单缺少联系人数据文件")
             }
             if (payloadDigest(manifest.files) != manifest.payloadSha256) {
                 return InspectOutcome.Failure("清单校验值不一致（payloadSha256）")

@@ -123,25 +123,29 @@ data class BackupPayload(
     fun counts(): BackupCounts = BackupCounts(contacts.size, sms.size, callLogs.size, calendarEvents.size)
 }
 
-/** 联系人始终随备份导出；短信、通话记录、日历事件可选。 */
+/** 导出内容勾选项：四类数据均可独立选择，至少选择一类才能导出。 */
 data class BackupSelection(
+    val contacts: Boolean = true,
     val sms: Boolean = true,
     val callLogs: Boolean = true,
     val calendar: Boolean = true,
 ) {
     fun isSelected(type: DataType): Boolean = when (type) {
-        DataType.CONTACTS -> true
+        DataType.CONTACTS -> contacts
         DataType.SMS -> sms
         DataType.CALL_LOGS -> callLogs
         DataType.CALENDAR -> calendar
     }
 
     fun with(type: DataType, enabled: Boolean): BackupSelection = when (type) {
-        DataType.CONTACTS -> this
+        DataType.CONTACTS -> copy(contacts = enabled)
         DataType.SMS -> copy(sms = enabled)
         DataType.CALL_LOGS -> copy(callLogs = enabled)
         DataType.CALENDAR -> copy(calendar = enabled)
     }
+
+    /** 是否至少勾选了一类数据。 */
+    val hasAny: Boolean get() = contacts || sms || callLogs || calendar
 }
 
 data class BackupCounts(
@@ -188,13 +192,19 @@ data class BackupManifest(
 
 data class BackupSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val defaultContacts: Boolean = true,
     val defaultSms: Boolean = true,
     val defaultCallLogs: Boolean = true,
     val defaultCalendar: Boolean = true,
     /** 是否启用 Material You 动态取色（需要 Android 12 及以上，默认关闭保持暖橙主题）。 */
     val dynamicColor: Boolean = false,
 ) {
-    fun defaultSelection(): BackupSelection = BackupSelection(defaultSms, defaultCallLogs, defaultCalendar)
+    fun defaultSelection(): BackupSelection = BackupSelection(
+        contacts = defaultContacts,
+        sms = defaultSms,
+        callLogs = defaultCallLogs,
+        calendar = defaultCalendar,
+    )
 }
 
 data class ExportInfo(

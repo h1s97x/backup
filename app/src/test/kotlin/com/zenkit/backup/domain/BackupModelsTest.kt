@@ -78,17 +78,36 @@ class BackupModelsTest {
     }
 
     @Test
-    fun backupSelectionContactsAlwaysSelectedAndWithIgnoresContacts() {
-        val selection = BackupSelection(sms = true, callLogs = false, calendar = true)
-        assertTrue(selection.isSelected(DataType.CONTACTS))
+    fun backupSelectionSupportsAllTypesIncludingContactsAndHasAny() {
+        val selection = BackupSelection(contacts = false, sms = true, callLogs = false, calendar = true)
+        assertFalse(selection.isSelected(DataType.CONTACTS))
         assertTrue(selection.isSelected(DataType.SMS))
         assertFalse(selection.isSelected(DataType.CALL_LOGS))
         assertTrue(selection.isSelected(DataType.CALENDAR))
+        assertTrue(selection.hasAny)
 
         assertEquals(selection, selection.with(DataType.CONTACTS, false))
-        assertEquals(BackupSelection(sms = false, callLogs = false, calendar = true), selection.with(DataType.SMS, false))
-        assertEquals(BackupSelection(sms = true, callLogs = true, calendar = true), selection.with(DataType.CALL_LOGS, true))
-        assertEquals(BackupSelection(sms = true, callLogs = false, calendar = false), selection.with(DataType.CALENDAR, false))
+        assertEquals(
+            BackupSelection(contacts = false, sms = false, callLogs = false, calendar = true),
+            selection.with(DataType.SMS, false),
+        )
+        assertEquals(
+            BackupSelection(contacts = false, sms = true, callLogs = true, calendar = true),
+            selection.with(DataType.CALL_LOGS, true),
+        )
+        assertEquals(
+            BackupSelection(contacts = false, sms = true, callLogs = false, calendar = false),
+            selection.with(DataType.CALENDAR, false),
+        )
+        val contactsOnly = BackupSelection(true, false, false, false)
+        assertEquals(contactsOnly, selection.with(DataType.CONTACTS, true).with(DataType.SMS, false).with(DataType.CALENDAR, false))
+        assertTrue(contactsOnly.isSelected(DataType.CONTACTS))
+        assertEquals(contactsOnly, contactsOnly.with(DataType.CONTACTS, true))
+
+        val none = BackupSelection(contacts = false, sms = false, callLogs = false, calendar = false)
+        assertFalse(none.hasAny)
+        assertEquals(none, none.with(DataType.SMS, false))
+        assertTrue(none.with(DataType.CALENDAR, true).hasAny)
     }
 
     @Test
@@ -104,12 +123,20 @@ class BackupModelsTest {
 
     @Test
     fun backupSettingsDefaultSelectionReflectsFlags() {
-        assertEquals(BackupSelection(true, true, true), BackupSettings().defaultSelection())
-        val custom = BackupSettings(defaultSms = false, defaultCallLogs = true, defaultCalendar = false)
-        assertEquals(BackupSelection(sms = false, callLogs = true, calendar = false), custom.defaultSelection())
+        assertEquals(BackupSelection(), BackupSettings().defaultSelection())
+        val custom = BackupSettings(
+            defaultContacts = false,
+            defaultSms = false,
+            defaultCallLogs = true,
+            defaultCalendar = false,
+        )
+        assertEquals(
+            BackupSelection(contacts = false, sms = false, callLogs = true, calendar = false),
+            custom.defaultSelection(),
+        )
         // 主题与动态取色不影响备份勾选项默认值
         assertEquals(
-            BackupSelection(true, true, true),
+            BackupSelection(),
             BackupSettings(themeMode = ThemeMode.DARK, dynamicColor = true).defaultSelection(),
         )
     }
