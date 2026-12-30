@@ -2,6 +2,20 @@
 
 本项目的所有重要变更都会记录在此文件，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 变更
+- 备份历史一键校验：历史卡片新增「校验」操作，直接调用网关 `inspect` 逐文件 SHA-256 校验并交叉核对清单，不进入导入流程也不改动导入状态；完成后在卡片显示结果行（通过时展示条目数与大小、失败展示中文原因、加密备份显示「已加密」并提示进入导入页输入密码）；校验中按钮显示「校验中…」并禁用，恢复中、导入校验中或已有校验在途时拦截；刷新历史时清理已移除备份的校验结果与在途状态。新增 `HistoryVerification` / `HistoryVerificationStatus` 与 `BackupViewModelHistoryVerifyTest`（9 项）。
+- 宽屏适配：新增 `CONTENT_MAX_WIDTH_DP`（600dp）与 `contentColumnWidthDp`，横屏 / 折叠屏展开 / 平板下主内容列与底部悬浮导航限制最大宽度并居中，手机竖屏宽度保持不变；`UiMetricsTest` 新增 2 项用例。多尺寸上机核对仍待验收。
+- API 33+ 主题图标：`mipmap-anydpi-v26` 的 `ic_launcher.xml` / `ic_launcher_round.xml` 新增 `<monochrome>` 单色层，复用现有纯白剪影前景 PNG（白色 + alpha 箭头镂空）作为 alpha 掩码，无需新增位图素材；低版本系统忽略该标签，不影响原有图标；桌面实际着色效果待上机核对。
+
+### 验证
+- 本轮已完成验证：JVM 单元测试 379 项全部通过（较 0.0.2 新增 `BackupViewModelHistoryVerifyTest` 9 项、`UiMetricsTest` 2 项），`:app:testDebugUnitTest`、`:app:assembleDebug` 与 `:app:ktlintCheck` 均成功。
+- 历史一键校验交互、宽屏居中布局与主题图标单色层桌面效果仅经 JVM 单元测试与资源编译校验，未做上机 / 模拟器实测（按约定本轮不开模拟器、不建 AVD），验收步骤已补充到 [docs/device-verification-steps.md](docs/device-verification-steps.md)。
+
+### 计划
+- 详情见 [TODO.md](TODO.md)。
+
 ## [0.0.2] - 2026-12-31
 
 ### 变更
