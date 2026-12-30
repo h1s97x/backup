@@ -5,6 +5,8 @@
 ## [未发布]
 
 ### 变更
+- 备份内容可选：联系人、短信、通话记录、日历事件四项均可独立勾选（至少保留一项），导出只读取并打包所选类别条目与对应清单，设置页默认备份项同步支持联系人；导入兼容全类别旧备份与任意子集，不含联系人的备份可正常校验预览并提示无需恢复联系人。已新增 / 更新 `BackupSelection`、`BackupSettings` 编解码、网关权限校验、首页 / 设置页开关与单测。
+- 备份加密：新增 `BackupCrypto` 认证加密外层容器（`ZENKITENC1` 头 + AES-256-CTR 密文 + HMAC-SHA256 认证标签，PBKDF2WithHmacSHA256 120000 次迭代派生密钥，encrypt-then-MAC），首页可开启「密码加密备份」并两次确认密码（至少 4 位）；导入时自动识别加密备份并提示输入密码解锁，空密码 / 错误密码给出明确提示并可重试，密文或标签被篡改 / 截断时提示加密备份已损坏；旧版未加密 `.zenkitbak` 自动识别并保持兼容，不因携带密码受影响。密码仅透传网关、不保存在应用状态或 `SavedStateHandle`，进程重建后重新提示输入；加密备份历史条目无法读取明文清单时回退文件元数据（条目数与校验值留空）；新增 `BackupCryptoTest`（13 项）、`BackupFormatEncryptionTest`（7 项）及网关 / ViewModel 加密用例。
 - 界面按 ZenKit v2（ColorOS 风格）标准升级：补全语义色与分层容器色板（浅色 / 深色）、卡片 24dp / 行 20dp / 标签 12dp / 胶囊 999dp 圆角、系统栏透明与冷启动窗口底色（`values` / `values-night` 资源）；统一按压回弹弹簧、触感反馈与点击热区（`tappable`），列表与卡片错峰入场（`staggeredAppear`），标签切换按方向滑动淡入，导入 / 历史 / 权限页内容切换统一淡入放大过渡，底部导航改为悬浮圆角胶囊。
 - 首页、导入、历史、设置与权限引导页补齐骨架屏加载态（导入校验、历史读取）、流光进度条、数字滚动统计与恢复结果三联统计；固定高度按钮与分段控件随系统字体缩放适度增高（上限 1.5 倍）。
 - 联系人恢复新增去重：按规范化姓名与号码判断，本机已存在及本批次已恢复的联系人默认跳过而不重复写入（号码重合即视为同一联系人；姓名仅在至少一侧无号码时参与比较）；`RestoreSummary` 新增 `skipped`，恢复提示与导入结果卡片展示新增 / 跳过 / 失败三项统计。
@@ -22,7 +24,8 @@
 - 验收文档：新增 [docs/device-verification-steps.md](docs/device-verification-steps.md)，按导出、导入恢复、界面适配与工程自动化整理仍需真机 / 模拟器确认的验收步骤。
 
 ### 验证
-- 本轮已完成验证：JVM 单元测试 179 项全部通过（`AndroidBackupGatewayTest` 10、`AndroidBackupGatewayEdgeTest` 8、`BackupSettingsCodecTest` 7、`BackupFilesTest` 9、`BackupFormatStreamingTest` 5、`BackupFormatTest` 31、`BackupModelsTest` 10、`ContactDedupeTest` 18、`ContactFieldMergerTest` 9、`MiniJsonTest` 14、`VCardCodecTest` 19、`BackupUiStateTest` 5、`BackupViewModelTest` 28、`UiMetricsTest` 6），`:app:testDebugUnitTest`、`:app:assembleDebug` 与 `:app:ktlintCheck` 均成功。边界用例覆盖联系人字段级合并（覆盖 / 保留 / 去重 / 新增计划）、流式 ZIP 写入与校验一致性 / 临时文件清理 / 超旧 64 MB 与 16 MB 限制 / 损坏与非法路径检测、文件名规范化与格式化、vCard 折行 / 转义 / 分组与去重、JSON 转义 / 深度 / 重复键、归档清单与校验和篡改及损坏提示、网关权限 / 失败映射与恢复异常路径、设置编解码兼容与字体缩放取整、进程重建后的状态恢复与清理、数据模型映射与界面派生状态。
+- 本轮已完成验证：JVM 单元测试 212 项全部通过（`AndroidBackupGatewayTest` 13、`AndroidBackupGatewayEdgeTest` 9、`BackupSettingsCodecTest` 7、`BackupCryptoTest` 13、`BackupFilesTest` 9、`BackupFormatEncryptionTest` 7、`BackupFormatStreamingTest` 5、`BackupFormatTest` 32、`BackupModelsTest` 10、`ContactDedupeTest` 18、`ContactFieldMergerTest` 9、`MiniJsonTest` 14、`VCardCodecTest` 19、`BackupUiStateTest` 6、`BackupViewModelTest` 35、`UiMetricsTest` 6），`:app:testDebugUnitTest`、`:app:assembleDebug` 与 `:app:ktlintCheck` 均成功。加密用例覆盖密码校验、流式加解密往返（含大载荷与逐字节读取）、随机盐 / nonce、错误密码 / 缺失密码区分、密文 / 标签篡改与截断检测、畸形头部拒绝、旧明文 ZIP 兼容、选中子集加密归档与网关 / ViewModel 密码提示和状态恢复；其余边界用例覆盖联系人字段级合并（覆盖 / 保留 / 去重 / 新增计划）、流式 ZIP 写入与校验一致性 / 临时文件清理 / 超旧 64 MB 与 16 MB 限制 / 损坏与非法路径检测、文件名规范化与格式化、vCard 折行 / 转义 / 分组与去重、JSON 转义 / 深度 / 重复键、归档清单与校验和篡改及损坏提示、网关权限 / 失败映射与恢复异常路径、设置编解码兼容与字体缩放取整、进程重建后的状态恢复与清理、数据模型映射与界面派生状态。
+- 加密备份解锁 / 错误密码 / 篡改提示、备份内容勾选与子集导入等交互仅经 JVM 单元测试验证，未做上机 / 模拟器实测。
 - 上一轮的目录 / 文件名去前缀与历史重命名 / 删除改动已补跑验证：2 项大小写后缀用例失败系测试字面量把 `.zenkitbak` 误写为 `.zenkibak`，修正测试后 61 项通过并单独提交修复。
 - 界面改版、动态取色、SAF 另存、进程重建恢复等新改动未做上机 / 模拟器实测，验收步骤已整理在 [docs/device-verification-steps.md](docs/device-verification-steps.md)，上机结果回填 [docs/emulator-verification.md](docs/emulator-verification.md)；上一轮 MVP 实测见 [docs/emulator-verification.md](docs/emulator-verification.md)。
 
