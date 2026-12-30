@@ -29,15 +29,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,10 +54,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zenkit.backup.domain.BackupCounts
+import com.zenkit.backup.domain.BackupCrypto
 import com.zenkit.backup.domain.BackupFiles
 import com.zenkit.backup.domain.DataType
 import com.zenkit.backup.domain.ExportResult
@@ -102,12 +110,31 @@ fun DataTypeIcon(type: DataType, size: Dp, tint: Color) {
 fun HomeScreen(
     state: BackupUiState,
     onToggleType: (DataType, Boolean) -> Unit,
-    onStartExport: () -> Unit,
+    onStartExport: (String?) -> Unit,
     onOpenPermissions: () -> Unit,
     onSaveCopy: () -> Unit,
 ) {
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
+    var encryptEnabled by rememberSaveable { mutableStateOf(false) }
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var passwordError by remember { mutableStateOf<String?>(null) }
+    val startExportValidated = {
+        if (!encryptEnabled) {
+            passwordError = null
+            onStartExport(null)
+        } else {
+            val error = BackupCrypto.validatePassword(password)
+                ?: if (password != confirmPassword) "两次输入的密码不一致" else null
+            if (error != null) {
+                passwordError = error
+            } else {
+                passwordError = null
+                onStartExport(password)
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -184,11 +211,106 @@ fun HomeScreen(
             }
         }
 
+        Spacer(Modifier.height(4.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .staggeredAppear(index = 4, key = "homeEncrypt"),
+        ) {
+            SectionLabel("备份加密")
+            BackupCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "密码加密备份",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.onSurface,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "使用 AES-256-CTR + HMAC-SHA256 加密，密码经 PBKDF2 派生；请牢记密码，忘记后无法恢复。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.mutedText,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = encryptEnabled,
+                        onCheckedChange = { enabled ->
+                            encryptEnabled = enabled
+                            passwordError = null
+                            if (!enabled) {
+                                password = ""
+                                confirmPassword = ""
+                            }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.onPrimary,
+                            checkedTrackColor = colors.primary,
+                            uncheckedThumbColor = palette.mutedText,
+                            uncheckedTrackColor = palette.innerTile,
+                            uncheckedBorderColor = palette.cardBorder,
+                        ),
+                    )
+                }
+                AnimatedVisibility(
+                    visible = encryptEnabled,
+                    enter = fadeIn() + slideInVertically { it / 6 },
+                    exit = fadeOut(),
+                ) {
+                    Column {
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = {
+                                password = it
+                                passwordError = null
+                            },
+                            label = { Text("备份密码") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            isError = passwordError != null,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = confirmPassword,
+                            onValueChange = {
+                                confirmPassword = it
+                                passwordError = null
+                            },
+                            label = { Text("确认密码") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            isError = passwordError != null,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (passwordError != null) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = passwordError ?: "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.error,
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "密码仅用于本次导出，不会保存在应用内；导入该备份时需要输入同一密码。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.mutedText,
+                        )
+                    }
+                }
+            }
+        }
+
         Spacer(Modifier.height(14.dp))
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .staggeredAppear(index = 4, key = "homeAction"),
+                .staggeredAppear(index = 5, key = "homeAction"),
         ) {
             val missing = state.missingSelected
             if (!state.hasSelection) {
@@ -232,7 +354,7 @@ fun HomeScreen(
             }
             PrimaryButton(
                 text = if (state.exporting) "正在备份…" else "开始备份",
-                onClick = onStartExport,
+                onClick = startExportValidated,
                 enabled = !state.exporting && state.hasSelection,
                 loading = state.exporting,
             )
@@ -623,12 +745,15 @@ private fun ExportSuccessCard(result: ExportResult.Success, onSaveCopy: () -> Un
                 .padding(12.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val rows = listOf(
-                    "条目数量" to countSummary(info.counts),
-                    "文件大小" to BackupFiles.formatSize(info.sizeBytes),
-                    "清单校验值" to BackupFiles.shortChecksum(info.checksum),
-                    "创建时间" to BackupFiles.formatDateTime(info.createdAt),
-                )
+                val rows = buildList {
+                    add("条目数量" to countSummary(info.counts))
+                    add("文件大小" to BackupFiles.formatSize(info.sizeBytes))
+                    if (info.encrypted) {
+                        add("加密保护" to "已开启（AES-256-CTR + HMAC-SHA256）")
+                    }
+                    add("清单校验值" to BackupFiles.shortChecksum(info.checksum))
+                    add("创建时间" to BackupFiles.formatDateTime(info.createdAt))
+                }
                 rows.forEachIndexed { index, (label, value) ->
                     ResultValueRow(
                         label = label,

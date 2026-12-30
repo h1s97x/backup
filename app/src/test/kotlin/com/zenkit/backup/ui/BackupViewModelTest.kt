@@ -2,6 +2,7 @@ package com.zenkit.backup.ui
 
 import androidx.lifecycle.SavedStateHandle
 import com.zenkit.backup.domain.BackupCounts
+import com.zenkit.backup.domain.BackupCrypto
 import com.zenkit.backup.domain.BackupGateway
 import com.zenkit.backup.domain.BackupManifest
 import com.zenkit.backup.domain.BackupPayload
@@ -38,12 +39,14 @@ class BackupViewModelTest {
     private class FakeGateway : BackupGateway {
         val granted = mutableSetOf<DataType>()
         val exportCalls = mutableListOf<BackupSelection>()
-        var exportImpl: (suspend (BackupSelection, (ExportStage) -> Unit) -> ExportResult)? = null
+        val exportPasswords = mutableListOf<String?>()
+        var exportImpl: (suspend (BackupSelection, String?, (ExportStage) -> Unit) -> ExportResult)? = null
         var history: List<HistoryEntry> = emptyList()
         var listHistoryImpl: (suspend () -> List<HistoryEntry>)? = null
         val inspectCalls = mutableListOf<String>()
+        val inspectPasswords = mutableListOf<String?>()
         var inspectResult: InspectResult = InspectResult.Failure("找不到备份文件")
-        var inspectImpl: (suspend (String) -> InspectResult)? = null
+        var inspectImpl: (suspend (String, String?) -> InspectResult)? = null
         val restoreCalls = mutableListOf<BackupPayload>()
         val restoreOptions = mutableListOf<RestoreOptions>()
         var restoreResult: RestoreSummary = RestoreSummary(1, 1, 0)
@@ -59,9 +62,14 @@ class BackupViewModelTest {
 
         override fun isPermissionGranted(type: DataType): Boolean = type in granted
 
-        override suspend fun export(selection: BackupSelection, onProgress: (ExportStage) -> Unit): ExportResult {
+        override suspend fun export(
+            selection: BackupSelection,
+            password: String?,
+            onProgress: (ExportStage) -> Unit,
+        ): ExportResult {
             exportCalls.add(selection)
-            return exportImpl?.invoke(selection, onProgress)
+            exportPasswords.add(password)
+            return exportImpl?.invoke(selection, password, onProgress)
                 ?: ExportResult.Success(
                     ExportInfo(
                         fileName = "Backup_test.zenkitbak",
@@ -70,15 +78,17 @@ class BackupViewModelTest {
                         counts = BackupCounts(contacts = 1),
                         createdAt = 1_767_000_000_000,
                         location = "文档/Backup",
+                        encrypted = password != null,
                     ),
                 )
         }
 
         override suspend fun listHistory(): List<HistoryEntry> = listHistoryImpl?.invoke() ?: history
 
-        override suspend fun inspect(id: String): InspectResult {
+        override suspend fun inspect(id: String, password: String?): InspectResult {
             inspectCalls.add(id)
-            return inspectImpl?.invoke(id) ?: inspectResult
+            inspectPasswords.add(password)
+            return inspectImpl?.invoke(id, password) ?: inspectResult
         }
 
         override suspend fun restoreContacts(
@@ -124,7 +134,7 @@ class BackupViewModelTest {
         savedState: SavedStateHandle = SavedStateHandle(),
     ) = BackupViewModel(gateway, settingsStore, CoroutineScope(Dispatchers.Unconfined), savedState)
 
-    private fun preview(contacts: List<ContactRecord>): ImportPreview {
+    private fun preview(contacts: List<ContactRecord>, encrypted: Boolean = false): ImportPreview {
         val payload = BackupPayload(contacts = contacts)
         val counts = payload.counts()
         return ImportPreview(
@@ -143,6 +153,7 @@ class BackupViewModelTest {
                 payloadSha256 = "0".repeat(64),
             ),
             payload = payload,
+            encrypted = encrypted,
         )
     }
 
@@ -236,7 +247,7 @@ class BackupViewModelTest {
     fun startExportSuccessRecordsStagesAndRefreshesHistory() {
         val gateway = FakeGateway().apply {
             granted.addAll(DataType.entries)
-            exportImpl = { _, onProgress ->
+            exportImpl = { _, _, onProgress ->
                 onProgress(ExportStage.READING_CONTACTS)
                 onProgress(ExportStage.SAVING)
                 ExportResult.Success(
@@ -263,7 +274,7 @@ class BackupViewModelTest {
     fun startExportFailureSurfacesMessage() {
         val gateway = FakeGateway().apply {
             granted.addAll(DataType.entries)
-            exportImpl = { _, _ -> ExportResult.Failure("备份失败：磁盘已满") }
+            exportImpl = { _, _, _ -> ExportResult.Failure("备份失败：磁盘已满") }
         }
         val vm = viewModel(gateway)
         assertTrue(vm.startExport())
@@ -557,7 +568,7 @@ class BackupViewModelTest {
         val previewA = preview(listOf(ContactRecord("旧备份")))
         val previewB = preview(listOf(ContactRecord("新备份")))
         val gateway = FakeGateway().apply {
-            inspectImpl = { id -> if (id == "content://a") first.await() else second.await() }
+            inspectImpl = { id, _ -> if (id == "content://a") first.await() else second.await() }
         }
         val vm = viewModel(gateway)
         vm.inspectBackup("content://a")
@@ -574,7 +585,7 @@ class BackupViewModelTest {
 
         // 清除选择后在途校验结果被丢弃，不会重新写回预览或错误
         val inFlight = CompletableDeferred<InspectResult>()
-        gateway.inspectImpl = { inFlight.await() }
+        gateway.inspectImpl = { _, _ -> inFlight.await() }
         vm.inspectBackup("content://c")
         assertTrue(vm.state.value.inspecting)
         vm.clearImport()
@@ -670,7 +681,7 @@ class BackupViewModelTest {
         val pending = CompletableDeferred<ExportResult>()
         val gateway = FakeGateway().apply {
             granted.addAll(DataType.entries)
-            exportImpl = { _, _ -> pending.await() }
+            exportImpl = { _, _, _ -> pending.await() }
         }
         val vm = viewModel(gateway)
         assertTrue(vm.startExport())
@@ -896,5 +907,176 @@ class BackupViewModelTest {
         assertTrue(gateway.inspectCalls.isEmpty())
         assertNull(state.importPreview)
         assertNull(state.importError)
+    }
+
+    @Test
+    fun startExportWithPasswordForwardsPasswordAndMarksEncryptedMessage() {
+        val handle = SavedStateHandle()
+        val gateway = FakeGateway().apply { granted.addAll(DataType.entries) }
+        val vm = viewModel(gateway, savedState = handle)
+        assertTrue(vm.startExport("secret-pass"))
+        val state = vm.state.value
+        assertEquals(listOf<String?>("secret-pass"), gateway.exportPasswords)
+        val result = assertIs<ExportResult.Success>(state.exportResult)
+        assertTrue(result.info.encrypted)
+        assertEquals("备份完成：Backup_test.zenkitbak（已加密）", state.message?.text)
+        // 密码只透传给网关，不写入界面状态或持久化的 SavedStateHandle
+        handle.keys().forEach { key ->
+            assertFalse(handle.get<Any?>(key)?.toString()?.contains("secret-pass") == true, key)
+        }
+    }
+
+    @Test
+    fun startExportRejectsInvalidPasswordBeforeCallingGateway() {
+        val gateway = FakeGateway().apply { granted.addAll(DataType.entries) }
+        val vm = viewModel(gateway)
+        assertFalse(vm.startExport(""))
+        assertEquals("密码不能为空", vm.state.value.message?.text)
+        assertFalse(vm.startExport("abc"))
+        assertEquals("密码至少 4 位", vm.state.value.message?.text)
+        assertTrue(gateway.exportCalls.isEmpty())
+        assertTrue(gateway.exportPasswords.isEmpty())
+        assertFalse(vm.state.value.exporting)
+    }
+
+    @Test
+    fun inspectEncryptedBackupPromptsForPasswordAndUnlocksWithCorrectPassword() {
+        val handle = SavedStateHandle()
+        val unlockedPreview = preview(listOf(ContactRecord("测试甲")), encrypted = true)
+        val gateway = FakeGateway().apply {
+            inspectImpl = { _, password ->
+                when (password) {
+                    null -> InspectResult.NeedsPassword
+                    "wrong-pass" -> InspectResult.Failure(BackupCrypto.MESSAGE_WRONG_PASSWORD)
+                    else -> InspectResult.Success(unlockedPreview)
+                }
+            }
+        }
+        val vm = viewModel(gateway, savedState = handle)
+        vm.inspectBackup("content://enc")
+        var state = vm.state.value
+        assertFalse(state.inspecting)
+        assertTrue(state.importNeedsPassword)
+        assertNull(state.importPreview)
+        assertNull(state.importError)
+        assertNull(state.importPasswordError)
+        assertEquals(listOf<String?>(null), gateway.inspectPasswords)
+        assertEquals("content://enc", handle.get<String>("inspected_backup_id"))
+
+        // 空密码只提示，不发起新的校验请求
+        assertFalse(vm.submitImportPassword(""))
+        state = vm.state.value
+        assertTrue(state.importNeedsPassword)
+        assertEquals("请输入密码", state.importPasswordError)
+        assertEquals(1, gateway.inspectCalls.size)
+
+        // 密码错误：明确提示并保留待解锁状态，可以继续重试
+        assertTrue(vm.submitImportPassword("wrong-pass"))
+        state = vm.state.value
+        assertTrue(state.importNeedsPassword)
+        assertEquals(BackupCrypto.MESSAGE_WRONG_PASSWORD, state.importPasswordError)
+        assertNull(state.importPreview)
+        assertNull(state.importError)
+        assertEquals("content://enc", handle.get<String>("inspected_backup_id"))
+
+        // 正确密码：显示解密后的预览并清除解锁提示
+        assertTrue(vm.submitImportPassword("secret-pass"))
+        state = vm.state.value
+        assertFalse(state.importNeedsPassword)
+        assertNull(state.importPasswordError)
+        assertEquals(unlockedPreview, state.importPreview)
+        assertEquals(true, state.importPreview?.encrypted)
+        assertEquals(listOf(null, "wrong-pass", "secret-pass"), gateway.inspectPasswords)
+        handle.keys().forEach { key ->
+            assertFalse(handle.get<Any?>(key)?.toString()?.contains("secret-pass") == true, key)
+        }
+
+        // 清除导入选择时一并清理解锁提示与持久化的备份 id
+        vm.clearImport()
+        state = vm.state.value
+        assertFalse(state.importNeedsPassword)
+        assertNull(state.importPasswordError)
+        assertNull(handle.get<String>("inspected_backup_id"))
+        assertFalse(vm.submitImportPassword("secret-pass"))
+        assertEquals("请先选择要导入的备份文件", vm.state.value.message?.text)
+        assertEquals(3, gateway.inspectCalls.size)
+    }
+
+    @Test
+    fun encryptedBackupPromptsAgainAfterRecreateWithoutPersistingPassword() {
+        val handle = SavedStateHandle()
+        val gateway = FakeGateway().apply {
+            inspectImpl = { _, password ->
+                if (password == null) InspectResult.NeedsPassword else InspectResult.Success(preview(listOf(ContactRecord("甲")), encrypted = true))
+            }
+        }
+        val first = viewModel(gateway, savedState = handle)
+        first.inspectBackup("content://enc")
+        assertTrue(first.submitImportPassword("secret-pass"))
+        assertNotNull(first.state.value.importPreview)
+
+        // 进程被回收后重建：只保留备份 id，不带密码重新校验并再次提示解锁
+        val gateway2 = FakeGateway().apply {
+            inspectImpl = { _, password ->
+                if (password == null) InspectResult.NeedsPassword else InspectResult.Success(preview(listOf(ContactRecord("甲")), encrypted = true))
+            }
+        }
+        val second = viewModel(gateway2, savedState = handle)
+        assertEquals(listOf<String?>(null), gateway2.inspectPasswords)
+        val state = second.state.value
+        assertTrue(state.importNeedsPassword)
+        assertNull(state.importPreview)
+        assertNull(state.importError)
+    }
+
+    @Test
+    fun genericInspectFailureAndNewSelectionClearPasswordPromptState() {
+        val handle = SavedStateHandle()
+        val gateway = FakeGateway().apply {
+            inspectImpl = { id, password ->
+                when {
+                    id.endsWith("enc") && password == null -> InspectResult.NeedsPassword
+                    else -> InspectResult.Failure("备份文件已损坏")
+                }
+            }
+        }
+        val vm = viewModel(gateway, savedState = handle)
+        vm.inspectBackup("content://enc")
+        assertTrue(vm.state.value.importNeedsPassword)
+
+        // 改为选择损坏的普通备份：清掉旧的解锁提示与持久化 id
+        vm.inspectBackup("content://broken")
+        val state = vm.state.value
+        assertFalse(state.importNeedsPassword)
+        assertNull(state.importPasswordError)
+        assertEquals("备份文件已损坏", state.importError)
+        assertNull(handle.get<String>("inspected_backup_id"))
+    }
+
+    @Test
+    fun submitImportPasswordBlockedWhileInspectingOrRestoring() {
+        val slow = CompletableDeferred<InspectResult>()
+        val gateway = FakeGateway().apply {
+            granted.add(DataType.CONTACTS)
+            inspectImpl = { id, _ ->
+                if (id == "content://slow") slow.await() else InspectResult.Success(preview(listOf(ContactRecord("甲"))))
+            }
+        }
+        val vm = viewModel(gateway)
+        vm.onResume()
+        vm.inspectBackup("content://slow")
+        assertTrue(vm.state.value.inspecting)
+        assertFalse(vm.submitImportPassword("secret-pass"))
+        assertEquals(listOf<String?>(null), gateway.inspectPasswords)
+        slow.complete(InspectResult.Success(preview(listOf(ContactRecord("甲")))))
+        assertFalse(vm.state.value.inspecting)
+
+        // 恢复进行中不能提交密码
+        val release = CompletableDeferred<RestoreSummary>()
+        gateway.restoreImpl = { _, _, _, _ -> release.await() }
+        assertTrue(vm.restoreContacts())
+        assertFalse(vm.submitImportPassword("secret-pass"))
+        assertEquals("正在恢复联系人，请稍候或先取消恢复", vm.state.value.message?.text)
+        release.complete(RestoreSummary(1, 1, 0))
     }
 }

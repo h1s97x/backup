@@ -246,8 +246,8 @@ private fun BackupContent(
                                 MainTab.HOME -> HomeScreen(
                                     state = state,
                                     onToggleType = viewModel::toggleType,
-                                    onStartExport = {
-                                        if (!viewModel.startExport() && state.missingSelected.isNotEmpty()) {
+                                    onStartExport = { password ->
+                                        if (!viewModel.startExport(password) && state.missingSelected.isNotEmpty()) {
                                             showPermissions = true
                                         }
                                     },
@@ -272,6 +272,7 @@ private fun BackupContent(
                                     onClear = viewModel::clearImport,
                                     onStrategyChange = viewModel::setRestoreStrategy,
                                     onCancelRestore = viewModel::cancelRestore,
+                                    onSubmitPassword = viewModel::submitImportPassword,
                                 )
 
                                 MainTab.HISTORY -> HistoryScreen(

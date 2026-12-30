@@ -19,17 +19,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zenkit.backup.domain.BackupCounts
@@ -77,6 +85,7 @@ fun ImportScreen(
     onClear: () -> Unit,
     onStrategyChange: (RestoreStrategy) -> Unit,
     onCancelRestore: () -> Unit,
+    onSubmitPassword: (String) -> Unit,
 ) {
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
@@ -196,6 +205,20 @@ fun ImportScreen(
         }
 
         AnimatedVisibility(
+            visible = state.importNeedsPassword && !state.inspecting,
+            enter = fadeIn(tween(220)) + slideInVertically(tween(260)) { it / 6 },
+            exit = fadeOut(tween(150)),
+        ) {
+            Column {
+                Spacer(Modifier.height(12.dp))
+                ImportPasswordCard(
+                    error = state.importPasswordError,
+                    onUnlock = onSubmitPassword,
+                )
+            }
+        }
+
+        AnimatedVisibility(
             visible = state.importError != null && !state.inspecting,
             enter = fadeIn(tween(220)) + slideInVertically(tween(260)) { it / 6 },
             exit = fadeOut(tween(150)),
@@ -253,6 +276,55 @@ fun ImportScreen(
         }
 
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/** 加密备份的密码解锁卡片：输入密码后重新校验并预览内容。 */
+@Composable
+private fun ImportPasswordCard(
+    error: String?,
+    onUnlock: (String) -> Unit,
+) {
+    val palette = BackupDesign.palette
+    val colors = MaterialTheme.colorScheme
+    var password by remember { mutableStateOf("") }
+    BackupCard {
+        Text(
+            text = "该备份已加密",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.onSurface,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "请输入导出时设置的备份密码，校验通过后会显示备份内容预览；忘记密码将无法恢复该备份。",
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.mutedText,
+        )
+        Spacer(Modifier.height(12.dp))
+        OutlinedTextField(
+            value = password,
+            onValueChange = { password = it },
+            label = { Text("备份密码") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            isError = error != null,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (error != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = error,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.error,
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        PrimaryButton(
+            text = "解锁备份",
+            onClick = { onUnlock(password) },
+        )
     }
 }
 
@@ -389,7 +461,7 @@ private fun PreviewCard(preview: ImportPreview) {
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             BadgeChip(
-                text = "SHA-256 校验通过",
+                text = if (preview.encrypted) "已解密 · SHA-256 校验通过" else "SHA-256 校验通过",
                 container = palette.successContainer,
                 content = palette.successContent,
             )

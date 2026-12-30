@@ -23,6 +23,10 @@ data class BackupUiState(
     val inspecting: Boolean = false,
     val importPreview: ImportPreview? = null,
     val importError: String? = null,
+    /** 当前选中的备份已加密，等待用户输入密码解锁。 */
+    val importNeedsPassword: Boolean = false,
+    /** 导入密码校验错误提示（如密码错误或未输入）。 */
+    val importPasswordError: String? = null,
     val restoring: Boolean = false,
     /** 恢复进行中的进度（已处理条数 / 总条数），未在恢复时为 null。 */
     val restoreProgress: RestoreProgress? = null,

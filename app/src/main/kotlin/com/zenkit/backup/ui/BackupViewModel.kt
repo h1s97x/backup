@@ -7,6 +7,7 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.zenkit.backup.domain.BackupCrypto
 import com.zenkit.backup.domain.BackupFiles
 import com.zenkit.backup.domain.BackupGateway
 import com.zenkit.backup.domain.BackupSelection
@@ -175,12 +176,19 @@ class BackupViewModel(
     }
 
     /** 返回 true 表示已开始导出；权限未齐时只提示并返回 false（由界面引导到权限页）。 */
-    fun startExport(): Boolean {
+    fun startExport(password: String? = null): Boolean {
         val snapshot = _state.value
         if (snapshot.exporting) return false
         if (!snapshot.hasSelection) {
             postMessage("请至少选择一项要备份的数据")
             return false
+        }
+        if (password != null) {
+            val error = BackupCrypto.validatePassword(password)
+            if (error != null) {
+                postMessage(error)
+                return false
+            }
         }
         val missing = snapshot.missingSelected
         if (missing.isNotEmpty()) {
@@ -190,7 +198,7 @@ class BackupViewModel(
         _state.update { it.copy(exporting = true, exportStage = null, exportResult = null) }
         workScope.launch {
             val result = try {
-                gateway.export(snapshot.selection) { stage ->
+                gateway.export(snapshot.selection, password) { stage ->
                     _state.update { it.copy(exportStage = stage) }
                 }
             } catch (e: Exception) {
@@ -199,7 +207,8 @@ class BackupViewModel(
             _state.update { it.copy(exporting = false, exportStage = null, exportResult = result) }
             when (result) {
                 is ExportResult.Success -> {
-                    postMessage("备份完成：${result.info.fileName}")
+                    val suffix = if (result.info.encrypted) "（已加密）" else ""
+                    postMessage("备份完成：${result.info.fileName}$suffix")
                     refreshHistory()
                 }
                 is ExportResult.Failure -> postMessage(result.message)
@@ -280,7 +289,31 @@ class BackupViewModel(
         beginInspect(id, preserveSummary = false)
     }
 
-    private fun beginInspect(id: String, preserveSummary: Boolean) {
+    /**
+     * 提交加密备份的解锁密码：读取保存的待校验备份 id 并以密码重新校验；
+     * 密码为空时仅提示，不发起网关调用。返回 false 表示未提交。
+     */
+    fun submitImportPassword(password: String): Boolean {
+        val snapshot = _state.value
+        if (snapshot.restoring) {
+            postMessage(RESTORE_IN_PROGRESS_MESSAGE)
+            return false
+        }
+        if (snapshot.inspecting) return false
+        val id = savedState.get<String>(KEY_INSPECTED_BACKUP_ID)
+        if (id.isNullOrBlank()) {
+            postMessage("请先选择要导入的备份文件")
+            return false
+        }
+        if (password.isEmpty()) {
+            _state.update { it.copy(importNeedsPassword = true, importPasswordError = "请输入密码") }
+            return false
+        }
+        beginInspect(id, preserveSummary = true, password = password)
+        return true
+    }
+
+    private fun beginInspect(id: String, preserveSummary: Boolean, password: String? = null) {
         val requestId = inspectRequestId.incrementAndGet()
         if (!preserveSummary) {
             // 重新选择备份：恢复策略回到默认，旧的恢复汇总作废
@@ -292,6 +325,8 @@ class BackupViewModel(
                 inspecting = true,
                 importPreview = null,
                 importError = null,
+                importNeedsPassword = false,
+                importPasswordError = null,
                 restoreSummary = if (preserveSummary) it.restoreSummary else null,
                 restoreProgress = null,
                 restoreCancelRequested = false,
@@ -301,7 +336,7 @@ class BackupViewModel(
         cancelRestoreRequested = false
         workScope.launch {
             val result = try {
-                gateway.inspect(id)
+                gateway.inspect(id, password)
             } catch (e: Exception) {
                 InspectResult.Failure("无法读取备份文件：${e.message ?: "未知错误"}")
             }
@@ -310,21 +345,55 @@ class BackupViewModel(
                 is InspectResult.Success -> {
                     savedState[KEY_INSPECTED_BACKUP_ID] = id
                     _state.update { state ->
-                        state.copy(inspecting = false, importPreview = result.preview, importError = null)
+                        state.copy(
+                            inspecting = false,
+                            importPreview = result.preview,
+                            importError = null,
+                            importNeedsPassword = false,
+                            importPasswordError = null,
+                        )
                     }
                 }
-                is InspectResult.Failure -> {
-                    savedState.remove<String>(KEY_INSPECTED_BACKUP_ID)
-                    savedState.remove<String>(KEY_RESTORE_STRATEGY)
-                    persistSummary(null)
+                InspectResult.NeedsPassword -> {
+                    // 保留待校验备份 id，进程重建后可重新提示输入密码（密码本身不持久化）。
+                    savedState[KEY_INSPECTED_BACKUP_ID] = id
                     _state.update { state ->
                         state.copy(
                             inspecting = false,
                             importPreview = null,
-                            importError = result.message,
-                            restoreSummary = null,
-                            restoreStrategy = RestoreStrategy.SKIP_EXISTING,
+                            importError = null,
+                            importNeedsPassword = true,
+                            importPasswordError = null,
                         )
+                    }
+                }
+                is InspectResult.Failure -> {
+                    if (password != null && result.message == BackupCrypto.MESSAGE_WRONG_PASSWORD) {
+                        savedState[KEY_INSPECTED_BACKUP_ID] = id
+                        _state.update { state ->
+                            state.copy(
+                                inspecting = false,
+                                importPreview = null,
+                                importError = null,
+                                importNeedsPassword = true,
+                                importPasswordError = result.message,
+                            )
+                        }
+                    } else {
+                        savedState.remove<String>(KEY_INSPECTED_BACKUP_ID)
+                        savedState.remove<String>(KEY_RESTORE_STRATEGY)
+                        persistSummary(null)
+                        _state.update { state ->
+                            state.copy(
+                                inspecting = false,
+                                importPreview = null,
+                                importError = result.message,
+                                importNeedsPassword = false,
+                                importPasswordError = null,
+                                restoreSummary = null,
+                                restoreStrategy = RestoreStrategy.SKIP_EXISTING,
+                            )
+                        }
                     }
                 }
             }
@@ -347,6 +416,8 @@ class BackupViewModel(
                 inspecting = false,
                 importPreview = null,
                 importError = null,
+                importNeedsPassword = false,
+                importPasswordError = null,
                 restoreSummary = null,
                 restoring = false,
                 restoreProgress = null,
