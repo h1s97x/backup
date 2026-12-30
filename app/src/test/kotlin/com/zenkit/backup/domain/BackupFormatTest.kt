@@ -683,14 +683,10 @@ class BackupFormatTest {
     }
 
     @Test
-    fun inspectRejectsOversizedEmptyAndNonZipWithClearMessages() {
+    fun inspectRejectsEmptyAndNonZipWithClearMessages() {
         val empty = BackupFormat.inspect(ByteArray(0), "e.zenkitbak")
         assertTrue(empty is InspectOutcome.Failure)
         assertEquals("备份文件为空", empty.message)
-
-        val huge = BackupFormat.inspect(ByteArray(BackupFormat.MAX_ARCHIVE_BYTES + 1), "big.zenkitbak")
-        assertTrue(huge is InspectOutcome.Failure)
-        assertEquals("备份文件超过 64 MB 上限，当前版本暂不支持", huge.message)
 
         val notZip = BackupFormat.inspect("not a zip".toByteArray(), "x.zenkitbak")
         assertTrue(notZip is InspectOutcome.Failure)

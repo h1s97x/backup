@@ -1,9 +1,16 @@
 package com.zenkit.backup.domain
 
 import java.io.BufferedOutputStream
+import java.io.BufferedWriter
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
+import java.io.OutputStreamWriter
+import java.io.Writer
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.zip.ZipEntry
@@ -16,6 +23,13 @@ data class BuiltArchive(
     val checksumsText: String,
 )
 
+data class WrittenArchive(
+    val manifest: BackupManifest,
+    val checksumsText: String,
+    val sizeBytes: Long,
+    val checksum: String,
+)
+
 sealed interface InspectOutcome {
     data class Success(val preview: ImportPreview) : InspectOutcome
     data class Failure(val message: String) : InspectOutcome
@@ -25,6 +39,9 @@ sealed interface InspectOutcome {
  * .zenkitbak 归档格式（ZIP 容器）：
  * manifest.json（清单与统计）+ checksums.sha256（文件级校验）+ 可选载荷
  * contacts.vcf / sms.json / call_logs.json / calendar.json。
+ *
+ * 写入与读取均采用流式处理：写入时各载荷条目先流式生成到临时文件并计算大小 / SHA-256，
+ * 再流式打包到目标输出；校验时逐条目流式展开到临时目录，不把整个归档读入内存。
  */
 object BackupFormat {
     const val FORMAT = "zenkitbak"
@@ -36,11 +53,17 @@ object BackupFormat {
     const val SMS_ENTRY = "sms.json"
     const val CALL_LOGS_ENTRY = "call_logs.json"
     const val CALENDAR_ENTRY = "calendar.json"
-    const val MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
-    const val MAX_ENTRY_BYTES = 16 * 1024 * 1024
     const val MAX_HISTORY_MANIFEST_BYTES = 512 * 1024
+    const val MAX_CHECKSUMS_BYTES = 4 * 1024 * 1024
+
+    /** 单个解压条目的安全上限（防压缩炸弹），不再沿用旧的 16 MB 限制。 */
+    const val MAX_ENTRY_BYTES = 1L * 1024 * 1024 * 1024
+
+    /** 一次校验中所有条目解压后的总体积安全上限。 */
+    const val MAX_UNCOMPRESSED_BYTES = 4L * 1024 * 1024 * 1024
 
     private const val HEX = "0123456789abcdef"
+    private const val BUFFER_SIZE = 64 * 1024
 
     val payloadEntries: Map<String, DataType> = linkedMapOf(
         CONTACTS_ENTRY to DataType.CONTACTS,
@@ -56,15 +79,8 @@ object BackupFormat {
         DataType.CALENDAR -> CALENDAR_ENTRY
     }
 
-    fun sha256Hex(bytes: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-        val sb = StringBuilder(digest.size * 2)
-        for (b in digest) {
-            val v = b.toInt() and 0xFF
-            sb.append(HEX[v ushr 4]).append(HEX[v and 0x0F])
-        }
-        return sb.toString()
-    }
+    fun sha256Hex(bytes: ByteArray): String =
+        toHex(MessageDigest.getInstance("SHA-256").digest(bytes))
 
     fun payloadDigest(files: List<ManifestFile>): String {
         val sb = StringBuilder()
@@ -84,47 +100,44 @@ object BackupFormat {
     fun encodeContacts(contacts: List<ContactRecord>): ByteArray =
         VCardCodec.encode(contacts).toByteArray(Charsets.UTF_8)
 
-    fun encodeSms(list: List<SmsRecord>): ByteArray = MiniJson.stringify(
-        list.map {
-            linkedMapOf(
-                "address" to it.address,
-                "date" to it.date,
-                "type" to it.type,
-                "body" to it.body,
-                "read" to it.read,
-            )
-        },
-    ).toByteArray(Charsets.UTF_8)
+    fun encodeSms(list: List<SmsRecord>): ByteArray =
+        MiniJson.stringify(list.map(::smsRow)).toByteArray(Charsets.UTF_8)
 
-    fun encodeCallLogs(list: List<CallLogRecord>): ByteArray = MiniJson.stringify(
-        list.map {
-            linkedMapOf(
-                "number" to it.number,
-                "date" to it.date,
-                "duration" to it.durationSeconds,
-                "type" to it.type,
-                "name" to it.name,
-            )
-        },
-    ).toByteArray(Charsets.UTF_8)
+    fun encodeCallLogs(list: List<CallLogRecord>): ByteArray =
+        MiniJson.stringify(list.map(::callLogRow)).toByteArray(Charsets.UTF_8)
 
-    fun encodeCalendarEvents(list: List<CalendarEventRecord>): ByteArray = MiniJson.stringify(
-        list.map {
-            linkedMapOf(
-                "id" to it.id,
-                "calendar" to it.calendarName,
-                "title" to it.title,
-                "start" to it.startMillis,
-                "end" to it.endMillis,
-                "allDay" to it.allDay,
-                "timeZone" to it.timeZone,
-                "rrule" to it.rrule,
-                "location" to it.location,
-                "description" to it.description,
-                "organizer" to it.organizer,
-            )
-        },
-    ).toByteArray(Charsets.UTF_8)
+    fun encodeCalendarEvents(list: List<CalendarEventRecord>): ByteArray =
+        MiniJson.stringify(list.map(::calendarRow)).toByteArray(Charsets.UTF_8)
+
+    private fun smsRow(it: SmsRecord): Map<String, Any?> = linkedMapOf(
+        "address" to it.address,
+        "date" to it.date,
+        "type" to it.type,
+        "body" to it.body,
+        "read" to it.read,
+    )
+
+    private fun callLogRow(it: CallLogRecord): Map<String, Any?> = linkedMapOf(
+        "number" to it.number,
+        "date" to it.date,
+        "duration" to it.durationSeconds,
+        "type" to it.type,
+        "name" to it.name,
+    )
+
+    private fun calendarRow(it: CalendarEventRecord): Map<String, Any?> = linkedMapOf(
+        "id" to it.id,
+        "calendar" to it.calendarName,
+        "title" to it.title,
+        "start" to it.startMillis,
+        "end" to it.endMillis,
+        "allDay" to it.allDay,
+        "timeZone" to it.timeZone,
+        "rrule" to it.rrule,
+        "location" to it.location,
+        "description" to it.description,
+        "organizer" to it.organizer,
+    )
 
     fun decodeContacts(bytes: ByteArray): List<ContactRecord> =
         VCardCodec.parse(bytes.toString(Charsets.UTF_8))
@@ -267,63 +280,139 @@ object BackupFormat {
     private fun isSha256Hex(value: String): Boolean =
         value.length == 64 && value.all { it in '0'..'9' || it in 'a'..'f' }
 
+    /** 兼容旧调用：在内存中构建完整归档，内部同样走流式写入与临时文件暂存。 */
     fun buildArchive(request: BackupArchiveBuildRequest): BuiltArchive {
+        val spoolDir = createTempSpoolDir()
+        try {
+            val out = ByteArrayOutputStream()
+            val written = writeArchive(request, out, spoolDir)
+            return BuiltArchive(out.toByteArray(), written.manifest, written.checksumsText)
+        } finally {
+            spoolDir.deleteRecursively()
+        }
+    }
+
+    /**
+     * 流式写入归档到 [output]（不会关闭 [output]）：
+     * 1) 每个选中的载荷条目流式编码到 [spoolDir] 下的临时文件，同时统计字节数与 SHA-256；
+     * 2) 由条目元数据生成 manifest.json 与 checksums.sha256；
+     * 3) 按清单、校验、载荷顺序流式压缩写入 ZIP，并同步统计归档总大小与 SHA-256；
+     * 4) 结束时删除全部临时条目文件。
+     */
+    fun writeArchive(
+        request: BackupArchiveBuildRequest,
+        output: OutputStream,
+        spoolDir: File,
+    ): WrittenArchive {
         val payload = request.payload
-        val entries = LinkedHashMap<String, ByteArray>()
+        val dir = preparedSpoolDir(spoolDir)
+        val spooled = LinkedHashMap<String, SpoolEntry>()
         val manifestFiles = mutableListOf<ManifestFile>()
-        for (type in DataType.entries) {
-            if (!request.selection.isSelected(type)) continue
-            val data = when (type) {
-                DataType.CONTACTS -> encodeContacts(payload.contacts)
-                DataType.SMS -> encodeSms(payload.sms)
-                DataType.CALL_LOGS -> encodeCallLogs(payload.callLogs)
-                DataType.CALENDAR -> encodeCalendarEvents(payload.calendarEvents)
+        try {
+            for (type in DataType.entries) {
+                if (!request.selection.isSelected(type)) continue
+                val path = entryName(type)
+                val spoolFile = File.createTempFile("entry-", ".tmp", dir)
+                val digest = MessageDigest.getInstance("SHA-256")
+                val counter = CountingDigestOutputStream(FileOutputStream(spoolFile), digest)
+                try {
+                    BufferedOutputStream(counter, BUFFER_SIZE).use { buffered ->
+                        writeEntryPayload(type, payload, buffered)
+                    }
+                } catch (e: Exception) {
+                    spoolFile.delete()
+                    throw e
+                }
+                val entry = SpoolEntry(spoolFile, counter.count, toHex(digest.digest()))
+                spooled[path] = entry
+                manifestFiles.add(
+                    ManifestFile(
+                        path = path,
+                        type = type,
+                        count = payload.count(type),
+                        bytes = entry.sizeBytes,
+                        sha256 = entry.sha256,
+                    ),
+                )
             }
-            val path = entryName(type)
-            entries[path] = data
-            manifestFiles.add(
-                ManifestFile(
-                    path = path,
-                    type = type,
-                    count = payload.count(type),
-                    bytes = data.size.toLong(),
-                    sha256 = sha256Hex(data),
-                ),
+            val counts = selectedCounts(payload, request.selection)
+            val manifest = BackupManifest(
+                format = FORMAT,
+                formatVersion = FORMAT_VERSION,
+                app = APP_ID,
+                appVersion = request.appVersion,
+                createdAt = request.createdAt,
+                device = request.device,
+                counts = counts,
+                files = manifestFiles,
+                payloadSha256 = payloadDigest(manifestFiles),
             )
-        }
-        val counts = selectedCounts(payload, request.selection)
-        val manifest = BackupManifest(
-            format = FORMAT,
-            formatVersion = FORMAT_VERSION,
-            app = APP_ID,
-            appVersion = request.appVersion,
-            createdAt = request.createdAt,
-            device = request.device,
-            counts = counts,
-            files = manifestFiles,
-            payloadSha256 = payloadDigest(manifestFiles),
-        )
-        val manifestBytes = encodeManifest(manifest, pretty = true)
-        val checksums = buildString {
-            for (file in manifestFiles) {
-                append(file.sha256).append("  ").append(file.path).append('\n')
+            val manifestBytes = encodeManifest(manifest, pretty = true)
+            val checksums = buildString {
+                for (file in manifestFiles) {
+                    append(file.sha256).append("  ").append(file.path).append('\n')
+                }
+                append(sha256Hex(manifestBytes)).append("  ").append(MANIFEST_ENTRY).append('\n')
             }
-            append(sha256Hex(manifestBytes)).append("  ").append(MANIFEST_ENTRY).append('\n')
-        }
-        val out = ByteArrayOutputStream()
-        ZipOutputStream(BufferedOutputStream(out)).use { zip ->
-            fun put(name: String, data: ByteArray) {
-                val entry = ZipEntry(name)
-                entry.time = request.createdAt
-                zip.putNextEntry(entry)
-                zip.write(data)
-                zip.closeEntry()
+            val archiveDigest = MessageDigest.getInstance("SHA-256")
+            val archiveCounter = CountingDigestOutputStream(NonClosingOutputStream(output), archiveDigest)
+            ZipOutputStream(BufferedOutputStream(archiveCounter, BUFFER_SIZE)).use { zip ->
+                fun putBytes(name: String, data: ByteArray) {
+                    val entry = ZipEntry(name)
+                    entry.time = request.createdAt
+                    zip.putNextEntry(entry)
+                    zip.write(data)
+                    zip.closeEntry()
+                }
+                putBytes(MANIFEST_ENTRY, manifestBytes)
+                putBytes(CHECKSUMS_ENTRY, checksums.toByteArray(Charsets.UTF_8))
+                for ((path, spool) in spooled) {
+                    val entry = ZipEntry(path)
+                    entry.time = request.createdAt
+                    zip.putNextEntry(entry)
+                    spool.file.inputStream().use { input ->
+                        val buffer = ByteArray(BUFFER_SIZE)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            zip.write(buffer, 0, read)
+                        }
+                    }
+                    zip.closeEntry()
+                }
             }
-            put(MANIFEST_ENTRY, manifestBytes)
-            put(CHECKSUMS_ENTRY, checksums.toByteArray(Charsets.UTF_8))
-            for ((path, data) in entries) put(path, data)
+            archiveCounter.flush()
+            return WrittenArchive(
+                manifest = manifest,
+                checksumsText = checksums,
+                sizeBytes = archiveCounter.count,
+                checksum = toHex(archiveDigest.digest()),
+            )
+        } finally {
+            for (spool in spooled.values) spool.file.delete()
         }
-        return BuiltArchive(out.toByteArray(), manifest, checksums)
+    }
+
+    private fun writeEntryPayload(type: DataType, payload: BackupPayload, out: OutputStream) {
+        val writer = BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8), BUFFER_SIZE)
+        when (type) {
+            DataType.CONTACTS -> VCardCodec.write(payload.contacts, writer)
+            DataType.SMS -> writeJsonRows(writer, payload.sms, ::smsRow)
+            DataType.CALL_LOGS -> writeJsonRows(writer, payload.callLogs, ::callLogRow)
+            DataType.CALENDAR -> writeJsonRows(writer, payload.calendarEvents, ::calendarRow)
+        }
+        writer.flush()
+    }
+
+    private fun <T> writeJsonRows(writer: Writer, items: List<T>, toRow: (T) -> Map<String, Any?>) {
+        writer.write('['.code)
+        var first = true
+        for (item in items) {
+            if (!first) writer.write(','.code)
+            first = false
+            writer.write(MiniJson.stringify(toRow(item)))
+        }
+        writer.write(']'.code)
     }
 
     /** 从 ZIP 流中只读取 manifest.json，用于备份历史列表展示条目数。 */
@@ -351,92 +440,134 @@ object BackupFormat {
 
     fun inspect(bytes: ByteArray, fileName: String): InspectOutcome {
         if (bytes.isEmpty()) return InspectOutcome.Failure("备份文件为空")
-        if (bytes.size > MAX_ARCHIVE_BYTES) return InspectOutcome.Failure("备份文件超过 64 MB 上限，当前版本暂不支持")
-        val entries: Map<String, ByteArray> = try {
-            readZipEntries(bytes)
-        } catch (e: InspectException) {
-            return InspectOutcome.Failure(e.message ?: "备份文件损坏")
-        } catch (_: Exception) {
-            return InspectOutcome.Failure("备份文件不是有效的 ZIP 归档或已损坏")
-        }
-        if (entries.isEmpty()) return InspectOutcome.Failure("备份文件不是有效的 ZIP 归档")
-        val manifestBytes = entries[MANIFEST_ENTRY]
-            ?: return InspectOutcome.Failure("备份文件缺少 manifest.json 清单")
-        val manifest = parseManifest(manifestBytes)
-            ?: return InspectOutcome.Failure("清单 manifest.json 格式无效")
-        if (manifest.format != FORMAT) {
-            return InspectOutcome.Failure("不是「备份换机」生成的 .zenkitbak 文件")
-        }
-        if (manifest.formatVersion > FORMAT_VERSION) {
-            return InspectOutcome.Failure("备份文件版本较新（v${manifest.formatVersion}），请升级应用后再导入")
-        }
-        if (manifest.formatVersion != FORMAT_VERSION) {
-            return InspectOutcome.Failure("不支持的备份格式版本：v${manifest.formatVersion}")
-        }
-        val seenPaths = mutableSetOf<String>()
-        for (file in manifest.files) {
-            if (entryName(file.type) != file.path) {
-                return InspectOutcome.Failure("清单中的文件类型与路径不匹配：${file.path}")
-            }
-            if (!seenPaths.add(file.path)) {
-                return InspectOutcome.Failure("清单中存在重复文件：${file.path}")
-            }
-            val data = entries[file.path]
-                ?: return InspectOutcome.Failure("备份文件缺少数据文件：${file.path}")
-            if (data.size.toLong() != file.bytes) {
-                return InspectOutcome.Failure("数据文件大小与清单不一致：${file.path}")
-            }
-            if (sha256Hex(data) != file.sha256) {
-                return InspectOutcome.Failure("数据文件校验失败（SHA-256 不一致）：${file.path}")
-            }
-        }
-        for (path in payloadEntries.keys) {
-            if (entries.containsKey(path) && manifest.files.none { it.path == path }) {
-                return InspectOutcome.Failure("归档包含未在清单中声明的数据文件：$path")
-            }
-        }
-        if (manifest.files.none { it.type == DataType.CONTACTS }) {
-            return InspectOutcome.Failure("备份清单缺少联系人数据文件")
-        }
-        if (payloadDigest(manifest.files) != manifest.payloadSha256) {
-            return InspectOutcome.Failure("清单校验值不一致（payloadSha256）")
-        }
-        val checksumsBytes = entries[CHECKSUMS_ENTRY]
-            ?: return InspectOutcome.Failure("备份文件缺少 checksums.sha256 校验清单")
-        val checksumError = verifyChecksums(checksumsBytes.toString(Charsets.UTF_8), entries, manifest, manifestBytes)
-        if (checksumError != null) return InspectOutcome.Failure(checksumError)
-        val payload = try {
-            decodePayload(manifest, entries)
-        } catch (e: Exception) {
-            return InspectOutcome.Failure("备份数据解析失败：${e.message ?: "内容损坏"}")
-        }
-        for (file in manifest.files) {
-            if (payload.count(file.type) != file.count) {
-                return InspectOutcome.Failure("清单条目数与实际数据不一致：${file.path}")
-            }
-        }
-        val actualCounts = payload.counts()
-        if (actualCounts != manifest.counts) {
-            return InspectOutcome.Failure("清单统计数量与实际数据不一致")
-        }
-        return InspectOutcome.Success(
-            ImportPreview(
-                fileName = fileName,
-                createdAt = manifest.createdAt,
-                sizeBytes = bytes.size.toLong(),
-                manifest = manifest,
-                payload = payload,
-            ),
-        )
+        return inspect(ByteArrayInputStream(bytes), bytes.size.toLong(), fileName, null)
     }
 
-    private fun decodePayload(manifest: BackupManifest, entries: Map<String, ByteArray>): BackupPayload {
+    /**
+     * 流式校验归档：逐条目解压到 [spoolDir]（为空时使用独立临时目录），同时计算大小与 SHA-256，
+     * 流读取结束后再完成清单、校验文件与载荷解析；不把归档整体读入内存。
+     * [sizeBytes] 为归档文件大小，未知时可传负数。
+     */
+    fun inspect(
+        stream: InputStream,
+        sizeBytes: Long,
+        fileName: String,
+        spoolDir: File? = null,
+    ): InspectOutcome {
+        if (sizeBytes == 0L) return InspectOutcome.Failure("备份文件为空")
+        val ownsDir = spoolDir == null
+        val tempDir = spoolDir?.let { preparedSpoolDir(it) } ?: createTempSpoolDir()
+        val counting = CountingInputStream(stream)
+        var storedEntries: LinkedHashMap<String, StoredEntry>? = null
+        try {
+            val loaded = try {
+                readZipEntriesStreaming(counting, tempDir)
+            } catch (e: InspectException) {
+                return InspectOutcome.Failure(e.message ?: "备份文件损坏")
+            } catch (_: Exception) {
+                return InspectOutcome.Failure("备份文件不是有效的 ZIP 归档或已损坏")
+            }
+            storedEntries = loaded
+            val entries = loaded
+            if (counting.count == 0L && entries.isEmpty()) return InspectOutcome.Failure("备份文件为空")
+            if (entries.isEmpty()) return InspectOutcome.Failure("备份文件不是有效的 ZIP 归档")
+            val manifestEntry = entries[MANIFEST_ENTRY]
+                ?: return InspectOutcome.Failure("备份文件缺少 manifest.json 清单")
+            val manifestBytes = if (manifestEntry.sizeBytes <= MAX_HISTORY_MANIFEST_BYTES) {
+                manifestEntry.readBytes()
+            } else {
+                null
+            }
+            val manifest = manifestBytes?.let { parseManifest(it) }
+                ?: return InspectOutcome.Failure("清单 manifest.json 格式无效")
+            if (manifest.format != FORMAT) {
+                return InspectOutcome.Failure("不是「备份换机」生成的 .zenkitbak 文件")
+            }
+            if (manifest.formatVersion > FORMAT_VERSION) {
+                return InspectOutcome.Failure("备份文件版本较新（v${manifest.formatVersion}），请升级应用后再导入")
+            }
+            if (manifest.formatVersion != FORMAT_VERSION) {
+                return InspectOutcome.Failure("不支持的备份格式版本：v${manifest.formatVersion}")
+            }
+            val seenPaths = mutableSetOf<String>()
+            for (file in manifest.files) {
+                if (entryName(file.type) != file.path) {
+                    return InspectOutcome.Failure("清单中的文件类型与路径不匹配：${file.path}")
+                }
+                if (!seenPaths.add(file.path)) {
+                    return InspectOutcome.Failure("清单中存在重复文件：${file.path}")
+                }
+                val stored = entries[file.path]
+                    ?: return InspectOutcome.Failure("备份文件缺少数据文件：${file.path}")
+                if (stored.sizeBytes != file.bytes) {
+                    return InspectOutcome.Failure("数据文件大小与清单不一致：${file.path}")
+                }
+                if (stored.sha256 != file.sha256) {
+                    return InspectOutcome.Failure("数据文件校验失败（SHA-256 不一致）：${file.path}")
+                }
+            }
+            for (path in payloadEntries.keys) {
+                if (entries.containsKey(path) && manifest.files.none { it.path == path }) {
+                    return InspectOutcome.Failure("归档包含未在清单中声明的数据文件：$path")
+                }
+            }
+            if (manifest.files.none { it.type == DataType.CONTACTS }) {
+                return InspectOutcome.Failure("备份清单缺少联系人数据文件")
+            }
+            if (payloadDigest(manifest.files) != manifest.payloadSha256) {
+                return InspectOutcome.Failure("清单校验值不一致（payloadSha256）")
+            }
+            val checksumsEntry = entries[CHECKSUMS_ENTRY]
+                ?: return InspectOutcome.Failure("备份文件缺少 checksums.sha256 校验清单")
+            val checksumError = if (checksumsEntry.sizeBytes <= MAX_CHECKSUMS_BYTES) {
+                verifyChecksums(
+                    checksumsEntry.readBytes().toString(Charsets.UTF_8),
+                    entries,
+                    manifest,
+                    manifestBytes,
+                )
+            } else {
+                "checksums.sha256 格式无效"
+            }
+            if (checksumError != null) return InspectOutcome.Failure(checksumError)
+            val payload = try {
+                decodePayload(manifest, entries)
+            } catch (e: Exception) {
+                return InspectOutcome.Failure("备份数据解析失败：${e.message ?: "内容损坏"}")
+            }
+            for (file in manifest.files) {
+                if (payload.count(file.type) != file.count) {
+                    return InspectOutcome.Failure("清单条目数与实际数据不一致：${file.path}")
+                }
+            }
+            val actualCounts = payload.counts()
+            if (actualCounts != manifest.counts) {
+                return InspectOutcome.Failure("清单统计数量与实际数据不一致")
+            }
+            val archiveSize = if (sizeBytes >= 0) sizeBytes else counting.count
+            return InspectOutcome.Success(
+                ImportPreview(
+                    fileName = fileName,
+                    createdAt = manifest.createdAt,
+                    sizeBytes = archiveSize,
+                    manifest = manifest,
+                    payload = payload,
+                ),
+            )
+        } finally {
+            storedEntries?.values?.forEach { it.file.delete() }
+            if (ownsDir) tempDir.delete()
+        }
+    }
+
+    private fun decodePayload(manifest: BackupManifest, entries: Map<String, StoredEntry>): BackupPayload {
         var contacts: List<ContactRecord> = emptyList()
         var sms: List<SmsRecord> = emptyList()
         var callLogs: List<CallLogRecord> = emptyList()
         var calendar: List<CalendarEventRecord> = emptyList()
         for (file in manifest.files) {
-            val data = entries[file.path] ?: throw IllegalArgumentException("缺少 ${file.path}")
+            val stored = entries[file.path] ?: throw IllegalArgumentException("缺少 ${file.path}")
+            val data = stored.readBytes()
             when (file.type) {
                 DataType.CONTACTS -> contacts = decodeContacts(data)
                 DataType.SMS -> sms = decodeSms(data)
@@ -455,7 +586,7 @@ object BackupFormat {
      */
     private fun verifyChecksums(
         text: String,
-        entries: Map<String, ByteArray>,
+        entries: Map<String, StoredEntry>,
         manifest: BackupManifest,
         manifestBytes: ByteArray,
     ): String? {
@@ -489,8 +620,8 @@ object BackupFormat {
             if (listedHash != file.sha256) {
                 return "checksums.sha256 与清单中的文件校验值不一致：${file.path}"
             }
-            val data = entries[file.path] ?: return "checksums.sha256 对应的归档条目缺失：${file.path}"
-            if (sha256Hex(data) != listedHash) {
+            val stored = entries[file.path] ?: return "checksums.sha256 对应的归档条目缺失：${file.path}"
+            if (stored.sha256 != listedHash) {
                 return "文件校验失败（SHA-256 不一致）：${file.path}"
             }
         }
@@ -502,36 +633,150 @@ object BackupFormat {
         return null
     }
 
-    private fun readZipEntries(bytes: ByteArray): Map<String, ByteArray> {
-        val result = LinkedHashMap<String, ByteArray>()
-        var grandTotal = 0
-        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
-            val buffer = ByteArray(8192)
-            while (true) {
-                val entry = zip.nextEntry ?: break
-                if (entry.isDirectory) continue
-                val name = entry.name
-                if (name.contains("..") || name.startsWith("/") || name.startsWith("\\") || name.contains('\\')) {
-                    throw InspectException("备份归档包含非法路径：$name")
-                }
-                if (result.containsKey(name)) {
-                    throw InspectException("备份归档包含重复条目：$name")
-                }
-                val out = ByteArrayOutputStream()
-                var entryTotal = 0
+    private fun readZipEntriesStreaming(
+        stream: InputStream,
+        spoolDir: File,
+    ): LinkedHashMap<String, StoredEntry> {
+        val result = LinkedHashMap<String, StoredEntry>()
+        var currentFile: File? = null
+        try {
+            ZipInputStream(stream).use { zip ->
+                val buffer = ByteArray(BUFFER_SIZE)
+                var grandTotal = 0L
                 while (true) {
-                    val read = zip.read(buffer)
-                    if (read < 0) break
-                    entryTotal += read
-                    grandTotal += read
-                    if (entryTotal > MAX_ENTRY_BYTES) throw InspectException("备份条目过大：$name")
-                    if (grandTotal > MAX_ARCHIVE_BYTES) throw InspectException("备份解压后体积超过上限")
-                    out.write(buffer, 0, read)
+                    val entry = zip.nextEntry ?: break
+                    if (entry.isDirectory) continue
+                    val name = entry.name
+                    if (name.contains("..") || name.startsWith("/") || name.startsWith("\\") || name.contains('\\')) {
+                        throw InspectException("备份归档包含非法路径：$name")
+                    }
+                    if (result.containsKey(name)) {
+                        throw InspectException("备份归档包含重复条目：$name")
+                    }
+                    val spool = File.createTempFile("inspect-", ".tmp", spoolDir)
+                    currentFile = spool
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    var entryTotal = 0L
+                    FileOutputStream(spool).use { fos ->
+                        val out = BufferedOutputStream(fos, BUFFER_SIZE)
+                        while (true) {
+                            val read = zip.read(buffer)
+                            if (read < 0) break
+                            entryTotal += read
+                            grandTotal += read
+                            if (entryTotal > MAX_ENTRY_BYTES) throw InspectException("备份条目过大：$name")
+                            if (grandTotal > MAX_UNCOMPRESSED_BYTES) throw InspectException("备份解压后体积超过上限")
+                            digest.update(buffer, 0, read)
+                            out.write(buffer, 0, read)
+                        }
+                        out.flush()
+                    }
+                    result[name] = StoredEntry(spool, entryTotal, toHex(digest.digest()))
+                    currentFile = null
                 }
-                result[name] = out.toByteArray()
             }
+            return result
+        } catch (e: Exception) {
+            currentFile?.delete()
+            for (entry in result.values) entry.file.delete()
+            throw e
         }
-        return result
+    }
+
+    private fun toHex(bytes: ByteArray): String {
+        val sb = StringBuilder(bytes.size * 2)
+        for (b in bytes) {
+            val v = b.toInt() and 0xFF
+            sb.append(HEX[v ushr 4]).append(HEX[v and 0x0F])
+        }
+        return sb.toString()
+    }
+
+    private fun preparedSpoolDir(dir: File): File {
+        if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
+            throw IOException("无法创建临时目录：${dir.path}")
+        }
+        return dir
+    }
+
+    private fun createTempSpoolDir(): File {
+        val base = File(System.getProperty("java.io.tmpdir") ?: ".")
+        val dir = File.createTempFile("zenkit-backup-", "", base)
+        if (!dir.delete() || !dir.mkdirs()) throw IOException("无法创建临时目录：${dir.path}")
+        return dir
+    }
+
+    private data class SpoolEntry(
+        val file: File,
+        val sizeBytes: Long,
+        val sha256: String,
+    )
+
+    private data class StoredEntry(
+        val file: File,
+        val sizeBytes: Long,
+        val sha256: String,
+    ) {
+        fun readBytes(): ByteArray {
+            if (sizeBytes > Int.MAX_VALUE - 8) throw IllegalArgumentException("数据文件过大")
+            return file.readBytes()
+        }
+    }
+
+    private class CountingDigestOutputStream(
+        private val out: OutputStream,
+        private val digest: MessageDigest,
+    ) : OutputStream() {
+        var count: Long = 0L
+            private set
+
+        override fun write(b: Int) {
+            out.write(b)
+            digest.update(b.toByte())
+            count++
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            out.write(b, off, len)
+            digest.update(b, off, len)
+            count += len
+        }
+
+        override fun flush() = out.flush()
+
+        override fun close() = out.close()
+    }
+
+    private class CountingInputStream(private val input: InputStream) : InputStream() {
+        var count: Long = 0L
+            private set
+
+        override fun read(): Int {
+            val value = input.read()
+            if (value >= 0) count++
+            return value
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val read = input.read(b, off, len)
+            if (read > 0) count += read
+            return read
+        }
+
+        override fun close() = input.close()
+    }
+
+    /** 不真正关闭底层流，仅刷新，便于 writeArchive 在不接管调用方流生命周期的情况下完成 ZIP 收尾。 */
+    private class NonClosingOutputStream(private val out: OutputStream) : OutputStream() {
+        override fun write(b: Int) = out.write(b)
+
+        override fun write(b: ByteArray, off: Int, len: Int) = out.write(b, off, len)
+
+        override fun flush() = out.flush()
+
+        override fun close() {
+            out.flush()
+        }
     }
 
     private class InspectException(message: String) : Exception(message)

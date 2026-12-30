@@ -14,29 +14,35 @@ object VCardCodec {
     fun encode(contacts: List<ContactRecord>): String {
         if (contacts.isEmpty()) return ""
         val sb = StringBuilder()
+        write(contacts, sb)
+        return sb.toString()
+    }
+
+    /** 逐条写入 vCard 文本，避免为大批量联系人生成整块字符串副本。 */
+    fun write(contacts: List<ContactRecord>, out: Appendable) {
         for (contact in contacts) {
-            sb.append("BEGIN:VCARD").append(CRLF)
-            sb.append("VERSION:3.0").append(CRLF)
-            sb.append(foldLine("N:${escape(contact.familyName)};${escape(contact.givenName)};;;")).append(CRLF)
+            out.append("BEGIN:VCARD").append(CRLF)
+            out.append("VERSION:3.0").append(CRLF)
+            out.append(foldLine("N:${escape(contact.familyName)};${escape(contact.givenName)};;;")).append(CRLF)
             val composedName = listOf(contact.givenName, contact.familyName)
                 .filter { it.isNotBlank() }
                 .joinToString(" ")
                 .trim()
             val fn = contact.displayName.trim().ifEmpty { composedName }.ifEmpty { UNNAMED_CONTACT }
-            sb.append(foldLine("FN:${escape(fn)}")).append(CRLF)
+            out.append(foldLine("FN:${escape(fn)}")).append(CRLF)
             if (contact.organization.isNotBlank()) {
-                sb.append(foldLine("ORG:${escape(contact.organization)}")).append(CRLF)
+                out.append(foldLine("ORG:${escape(contact.organization)}")).append(CRLF)
             }
             if (contact.jobTitle.isNotBlank()) {
-                sb.append(foldLine("TITLE:${escape(contact.jobTitle)}")).append(CRLF)
+                out.append(foldLine("TITLE:${escape(contact.jobTitle)}")).append(CRLF)
             }
             for (phone in contact.phones) {
                 if (phone.value.isBlank()) continue
-                sb.append(foldLine("TEL;TYPE=${normalizePhoneType(phone.type)}:${escape(phone.value)}")).append(CRLF)
+                out.append(foldLine("TEL;TYPE=${normalizePhoneType(phone.type)}:${escape(phone.value)}")).append(CRLF)
             }
             for (email in contact.emails) {
                 if (email.value.isBlank()) continue
-                sb.append(foldLine("EMAIL;TYPE=${normalizeEmailType(email.type)}:${escape(email.value)}")).append(CRLF)
+                out.append(foldLine("EMAIL;TYPE=${normalizeEmailType(email.type)}:${escape(email.value)}")).append(CRLF)
             }
             for (address in contact.addresses) {
                 if (address.isBlank()) continue
@@ -49,14 +55,13 @@ object VCardCodec {
                     address.postalCode,
                     address.country,
                 ).joinToString(";") { escape(it) }
-                sb.append(foldLine("ADR;TYPE=${normalizeAddressType(address.type)}:$components")).append(CRLF)
+                out.append(foldLine("ADR;TYPE=${normalizeAddressType(address.type)}:$components")).append(CRLF)
             }
             if (contact.note.isNotBlank()) {
-                sb.append(foldLine("NOTE:${escape(contact.note)}")).append(CRLF)
+                out.append(foldLine("NOTE:${escape(contact.note)}")).append(CRLF)
             }
-            sb.append("END:VCARD").append(CRLF)
+            out.append("END:VCARD").append(CRLF)
         }
-        return sb.toString()
     }
 
     fun parse(text: String): List<ContactRecord> {
