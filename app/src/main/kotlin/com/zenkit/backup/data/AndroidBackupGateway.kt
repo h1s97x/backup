@@ -138,7 +138,12 @@ class AndroidBackupGateway(
         }
         val store = if (resume) checkpointStore else null
         val startedAt = now()
-        val existing = store?.let { runCatching { it.load() }.getOrNull() }?.takeIf { it.matches(selection) }
+        val loaded = store?.let { runCatching { it.load() }.getOrNull() }
+        val existing = loaded?.takeIf { it.matches(selection) }
+        if (store != null && existing == null) {
+            // 勾选项已变化或检查点已失效：旧检查点与续传暂存文件不再可用，先清掉避免残留占用空间
+            runCatching { store.clear() }
+        }
         var checkpoint = existing ?: ExportCheckpoint(
             taskId = "export-$startedAt",
             selection = selection,

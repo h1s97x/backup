@@ -510,6 +510,47 @@ class AndroidBackupGatewayTaskTest {
     }
 
     @Test
+    fun exportTaskDropsStaleCheckpointWhenSelectionChanges() = withSpool { dir ->
+        runBlocking {
+            val kv = MemoryKeyValueStore()
+            val store = FakeFileStore()
+            val first = CountingSource()
+            var cancel = false
+            first.onRead = { type -> if (type == DataType.CONTACTS) cancel = true }
+            val firstGateway = gateway(spoolDir = dir, source = first, store = store, kv = kv)
+            val cancelled = firstGateway.exportTask(
+                selection = BackupSelection(),
+                onProgress = {},
+                onTaskUpdate = {},
+                isCancelled = { cancel },
+            )
+            assertTrue(cancelled is ExportResult.Cancelled, cancelled.toString())
+            assertEquals(1, resumeFiles(dir).size)
+
+            // 勾选项变化后重新开始：旧检查点与暂存文件必须先清掉，不能残留到下次成功才释放
+            val onlyContacts = BackupSelection(sms = false, callLogs = false, calendar = false)
+            val second = CountingSource()
+            val secondGateway = gateway(
+                spoolDir = dir,
+                source = second,
+                store = store,
+                kv = kv,
+                clock = FakeClock(1_767_000_100_000L),
+            )
+            val result = secondGateway.exportTask(
+                selection = onlyContacts,
+                onProgress = {},
+                onTaskUpdate = {},
+                isCancelled = { true },
+            )
+            assertTrue(result is ExportResult.Cancelled, result.toString())
+            assertEquals(0, second.contactReads)
+            assertTrue(resumeFiles(dir).isEmpty())
+            assertNull(secondGateway.pendingExportTask())
+        }
+    }
+
+    @Test
     fun exportTaskRejectsEmptySelectionAndMissingPermissionBeforeTouchingCheckpoint() = withSpool { dir ->
         runBlocking {
             val source = CountingSource()
