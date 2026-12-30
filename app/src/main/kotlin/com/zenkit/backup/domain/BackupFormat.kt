@@ -30,6 +30,18 @@ data class WrittenArchive(
     val checksum: String,
 )
 
+/**
+ * 已提前生成并统计过的载荷条目（暂存文件 + 大小 + SHA-256 + 条目数）。
+ * 用于中断后续传：校验通过的条目直接复用，不再重新读取设备数据。
+ */
+data class PreparedEntry(
+    val type: DataType,
+    val file: File,
+    val sizeBytes: Long,
+    val sha256: String,
+    val count: Int,
+)
+
 sealed interface InspectOutcome {
     data class Success(val preview: ImportPreview) : InspectOutcome
     data class Failure(val message: String) : InspectOutcome
@@ -298,16 +310,18 @@ object BackupFormat {
     /**
      * 流式写入归档到 [output]（不会关闭 [output]）：
      * 1) 每个选中的载荷条目流式编码到 [spoolDir] 下的临时文件，同时统计字节数与 SHA-256；
+     *    [prepared] 中校验可用的条目直接复用（不重新编码，也不删除调用方持有的暂存文件）；
      * 2) 由条目元数据生成 manifest.json 与 checksums.sha256；
      * 3) 按清单、校验、载荷顺序流式压缩写入 ZIP（[password] 非空时对整个 ZIP 流式加密并附 HMAC 标签），
      *    同步统计最终文件总大小与 SHA-256；
-     * 4) 结束时删除全部临时条目文件。
+     * 4) 结束时删除本次新建的临时条目文件（复用的条目文件由调用方负责清理）。
      */
     fun writeArchive(
         request: BackupArchiveBuildRequest,
         output: OutputStream,
         spoolDir: File,
         password: String? = null,
+        prepared: Map<DataType, PreparedEntry> = emptyMap(),
     ): WrittenArchive {
         if (password != null) {
             val error = BackupCrypto.validatePassword(password)
@@ -315,36 +329,34 @@ object BackupFormat {
         }
         val payload = request.payload
         val dir = preparedSpoolDir(spoolDir)
-        val spooled = LinkedHashMap<String, SpoolEntry>()
+        val entries = LinkedHashMap<String, PreparedEntry>()
+        val owned = mutableListOf<File>()
         val manifestFiles = mutableListOf<ManifestFile>()
         try {
             for (type in DataType.entries) {
                 if (!request.selection.isSelected(type)) continue
-                val path = entryName(type)
-                val spoolFile = File.createTempFile("entry-", ".tmp", dir)
-                val digest = MessageDigest.getInstance("SHA-256")
-                val counter = CountingDigestOutputStream(FileOutputStream(spoolFile), digest)
-                try {
-                    BufferedOutputStream(counter, BUFFER_SIZE).use { buffered ->
-                        writeEntryPayload(type, payload, buffered)
-                    }
-                } catch (e: Exception) {
-                    spoolFile.delete()
-                    throw e
+                val reusable = prepared[type]?.takeIf {
+                    it.type == type && it.file.isFile && it.file.length() == it.sizeBytes
                 }
-                val entry = SpoolEntry(spoolFile, counter.count, toHex(digest.digest()))
-                spooled[path] = entry
+                val entry = reusable ?: prepareEntry(type, payload, dir).also { owned.add(it.file) }
+                val path = entryName(type)
+                entries[path] = entry
                 manifestFiles.add(
                     ManifestFile(
                         path = path,
                         type = type,
-                        count = payload.count(type),
+                        count = entry.count,
                         bytes = entry.sizeBytes,
                         sha256 = entry.sha256,
                     ),
                 )
             }
-            val counts = selectedCounts(payload, request.selection)
+            val counts = BackupCounts(
+                contacts = entries[CONTACTS_ENTRY]?.count ?: 0,
+                sms = entries[SMS_ENTRY]?.count ?: 0,
+                callLogs = entries[CALL_LOGS_ENTRY]?.count ?: 0,
+                calendarEvents = entries[CALENDAR_ENTRY]?.count ?: 0,
+            )
             val manifest = BackupManifest(
                 format = FORMAT,
                 formatVersion = FORMAT_VERSION,
@@ -380,11 +392,11 @@ object BackupFormat {
                 }
                 putBytes(MANIFEST_ENTRY, manifestBytes)
                 putBytes(CHECKSUMS_ENTRY, checksums.toByteArray(Charsets.UTF_8))
-                for ((path, spool) in spooled) {
-                    val entry = ZipEntry(path)
-                    entry.time = request.createdAt
-                    zip.putNextEntry(entry)
-                    spool.file.inputStream().use { input ->
+                for ((path, entry) in entries) {
+                    val zipEntry = ZipEntry(path)
+                    zipEntry.time = request.createdAt
+                    zip.putNextEntry(zipEntry)
+                    entry.file.inputStream().use { input ->
                         val buffer = ByteArray(BUFFER_SIZE)
                         while (true) {
                             val read = input.read(buffer)
@@ -403,8 +415,44 @@ object BackupFormat {
                 checksum = toHex(archiveDigest.digest()),
             )
         } finally {
-            for (spool in spooled.values) spool.file.delete()
+            for (file in owned) file.delete()
         }
+    }
+
+    /**
+     * 把某一类载荷流式编码到 [spoolDir] 下的暂存文件，并返回大小、SHA-256 与条目数。
+     * [fileName] 非空时使用指定文件名（用于续传时定位旧暂存文件），否则创建随机临时文件。
+     */
+    fun prepareEntry(
+        type: DataType,
+        payload: BackupPayload,
+        spoolDir: File,
+        fileName: String? = null,
+    ): PreparedEntry {
+        val dir = preparedSpoolDir(spoolDir)
+        val file = if (fileName == null) {
+            File.createTempFile("entry-", ".tmp", dir)
+        } else {
+            require(ExportCheckpointCodec.isSafeFileName(fileName)) { "非法的暂存文件名：$fileName" }
+            File(dir, fileName)
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        val counter = CountingDigestOutputStream(FileOutputStream(file), digest)
+        try {
+            BufferedOutputStream(counter, BUFFER_SIZE).use { buffered ->
+                writeEntryPayload(type, payload, buffered)
+            }
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
+        return PreparedEntry(
+            type = type,
+            file = file,
+            sizeBytes = counter.count,
+            sha256 = toHex(digest.digest()),
+            count = payload.count(type),
+        )
     }
 
     private fun writeEntryPayload(type: DataType, payload: BackupPayload, out: OutputStream) {
@@ -762,12 +810,6 @@ object BackupFormat {
         if (!dir.delete() || !dir.mkdirs()) throw IOException("无法创建临时目录：${dir.path}")
         return dir
     }
-
-    private data class SpoolEntry(
-        val file: File,
-        val sizeBytes: Long,
-        val sha256: String,
-    )
 
     private data class StoredEntry(
         val file: File,
