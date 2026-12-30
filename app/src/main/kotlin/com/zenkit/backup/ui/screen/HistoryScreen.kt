@@ -47,6 +47,8 @@ import com.zenkit.backup.domain.BackupCounts
 import com.zenkit.backup.domain.BackupFiles
 import com.zenkit.backup.domain.HistoryEntry
 import com.zenkit.backup.ui.BackupUiState
+import com.zenkit.backup.ui.HistoryVerification
+import com.zenkit.backup.ui.HistoryVerificationStatus
 import com.zenkit.backup.ui.components.BackupCard
 import com.zenkit.backup.ui.components.BackupGlyph
 import com.zenkit.backup.ui.components.BadgeChip
@@ -70,6 +72,7 @@ fun HistoryScreen(
     state: BackupUiState,
     onRefresh: () -> Unit,
     onOpenBackup: (String) -> Unit,
+    onVerifyBackup: (HistoryEntry) -> Unit,
     onRenameBackup: (HistoryEntry, String) -> Unit,
     onDeleteBackup: (HistoryEntry) -> Unit,
     onStartBackup: () -> Unit,
@@ -148,6 +151,9 @@ fun HistoryScreen(
                         HistoryCard(
                             entry = entry,
                             onClick = { onOpenBackup(entry.id) },
+                            verifying = state.verifyingBackupId == entry.id,
+                            verification = state.historyVerifications[entry.id],
+                            onVerify = { onVerifyBackup(entry) },
                             onRename = { renameTarget = entry },
                             onDelete = { deleteTarget = entry },
                             modifier = Modifier.staggeredAppear(
@@ -159,7 +165,7 @@ fun HistoryScreen(
                     }
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "点击任一备份可进入导入页，重新校验并恢复联系人；也可以重命名或删除备份文件。",
+                        text = "点击任一备份可进入导入页，重新校验并恢复联系人；也可以直接校验完整性、重命名或删除备份文件。",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.mutedText,
                         modifier = Modifier.padding(horizontal = 4.dp),
@@ -414,6 +420,9 @@ private fun EmptyHistoryCard(onStartBackup: () -> Unit) {
 private fun HistoryCard(
     entry: HistoryEntry,
     onClick: () -> Unit,
+    verifying: Boolean,
+    verification: HistoryVerification?,
+    onVerify: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
@@ -482,6 +491,10 @@ private fun HistoryCard(
                         color = palette.mutedText,
                     )
                 }
+                if (verification != null) {
+                    Spacer(Modifier.height(8.dp))
+                    VerificationResultRow(verification = verification)
+                }
             }
             Spacer(Modifier.width(6.dp))
             ChevronRightGlyph(
@@ -498,6 +511,13 @@ private fun HistoryCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             HistoryActionChip(
+                text = if (verifying) "校验中…" else "校验",
+                contentColor = colors.primary,
+                containerColor = colors.primaryContainer,
+                enabled = !verifying,
+                onClick = onVerify,
+            )
+            HistoryActionChip(
                 text = "重命名",
                 contentColor = colors.onSurfaceVariant,
                 containerColor = palette.chipBackground,
@@ -513,23 +533,50 @@ private fun HistoryCard(
     }
 }
 
+/** 历史备份一键校验的结果行：状态徽标 + 说明（通过条目数 / 失败原因 / 加密提示）。 */
+@Composable
+private fun VerificationResultRow(verification: HistoryVerification) {
+    val palette = BackupDesign.palette
+    val (container, content) = when (verification.status) {
+        HistoryVerificationStatus.PASSED -> palette.successContainer to palette.successContent
+        HistoryVerificationStatus.FAILED -> palette.dangerContainer to palette.dangerContent
+        HistoryVerificationStatus.LOCKED -> palette.warningContainer to palette.warningContent
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        BadgeChip(text = verification.label, container = container, content = content)
+        Text(
+            text = verification.detail,
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.mutedText,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+    }
+}
+
 @Composable
 private fun HistoryActionChip(
     text: String,
     contentColor: Color,
     containerColor: Color,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelMedium,
         fontWeight = FontWeight.Medium,
-        color = contentColor,
+        color = if (enabled) contentColor else contentColor.copy(alpha = 0.55f),
         modifier = Modifier
             .tappable(
                 onClick = onClick,
                 shape = BackupPillShape,
                 backgroundColor = containerColor,
+                enabled = enabled,
                 pressedScale = 0.94f,
             )
             .padding(horizontal = 14.dp, vertical = 7.dp),

@@ -307,8 +307,79 @@ class BackupViewModel(
                 emptyList()
             }
             if (requestId != historyRequestId.get()) return@launch
-            _state.update { it.copy(history = history, historyLoading = false) }
+            _state.update { state ->
+                val ids = history.map { entry -> entry.id }.toSet()
+                state.copy(
+                    history = history,
+                    historyLoading = false,
+                    verifyingBackupId = state.verifyingBackupId?.takeIf { id -> id in ids },
+                    historyVerifications = state.historyVerifications.filterKeys { id -> id in ids },
+                )
+            }
         }
+    }
+
+    /**
+     * 一键校验历史备份的完整性（逐文件 SHA-256 与清单交叉校验，不进入导入流程，不改动导入状态）。
+     * 恢复进行中、正在导入校验或已有历史校验在途时不发起；加密备份无密码时只能提示进入导入页解锁校验。
+     * 返回 false 表示未发起。
+     */
+    fun verifyHistoryBackup(entry: HistoryEntry): Boolean {
+        val snapshot = _state.value
+        if (snapshot.restoring) {
+            postMessage(RESTORE_IN_PROGRESS_MESSAGE)
+            return false
+        }
+        if (snapshot.inspecting || snapshot.verifyingBackupId != null) {
+            postMessage("正在校验备份，请稍候")
+            return false
+        }
+        _state.update { it.copy(verifyingBackupId = entry.id) }
+        workScope.launch {
+            val result = try {
+                gateway.inspect(entry.id, null)
+            } catch (e: Exception) {
+                InspectResult.Failure("无法读取备份文件：${e.message ?: "未知错误"}")
+            }
+            // 刷新历史移除了该备份（或已被新的校验取代）时丢弃结果
+            if (_state.value.verifyingBackupId != entry.id) return@launch
+            val verification = historyVerificationOf(result)
+            _state.update { state ->
+                state.copy(
+                    verifyingBackupId = null,
+                    historyVerifications = state.historyVerifications + (entry.id to verification),
+                )
+            }
+            postMessage(
+                when (verification.status) {
+                    HistoryVerificationStatus.PASSED -> "备份校验通过：${entry.fileName}"
+                    HistoryVerificationStatus.LOCKED -> "该备份已加密，请进入导入页输入密码后校验"
+                    HistoryVerificationStatus.FAILED -> "备份校验失败：${verification.detail}"
+                },
+            )
+        }
+        return true
+    }
+
+    internal fun historyVerificationOf(result: InspectResult): HistoryVerification = when (result) {
+        is InspectResult.Success -> {
+            val preview = result.preview
+            HistoryVerification(
+                status = HistoryVerificationStatus.PASSED,
+                label = "校验通过",
+                detail = "共 ${preview.counts.total} 条 · ${BackupFiles.formatSize(preview.sizeBytes)}",
+            )
+        }
+        InspectResult.NeedsPassword -> HistoryVerification(
+            status = HistoryVerificationStatus.LOCKED,
+            label = "已加密",
+            detail = "需进入导入页输入密码后校验",
+        )
+        is InspectResult.Failure -> HistoryVerification(
+            status = HistoryVerificationStatus.FAILED,
+            label = "校验失败",
+            detail = result.message,
+        )
     }
 
     /** 重命名历史备份（仅改文件名）。返回 false 表示未提交（输入无效或名称未变化）。 */

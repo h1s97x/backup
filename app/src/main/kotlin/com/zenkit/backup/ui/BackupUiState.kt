@@ -32,6 +32,10 @@ data class BackupUiState(
     val pendingExport: ExportCheckpoint? = null,
     val history: List<HistoryEntry> = emptyList(),
     val historyLoading: Boolean = false,
+    /** 正在校验完整性的历史备份 id；未在历史校验时为 null。 */
+    val verifyingBackupId: String? = null,
+    /** 历史备份一键校验结果（按备份 id 保存，刷新历史或删除后清理）。 */
+    val historyVerifications: Map<String, HistoryVerification> = emptyMap(),
     val inspecting: Boolean = false,
     val importPreview: ImportPreview? = null,
     val importError: String? = null,
@@ -107,3 +111,22 @@ data class RestoreProgress(val done: Int, val total: Int) {
     val fraction: Float
         get() = if (total <= 0) 0f else (done.toFloat() / total).coerceIn(0f, 1f)
 }
+
+/** 历史备份一键校验的结果状态。 */
+enum class HistoryVerificationStatus {
+    /** 逐文件校验与清单交叉校验均通过。 */
+    PASSED,
+
+    /** 文件损坏、格式非法或无法读取。 */
+    FAILED,
+
+    /** 加密备份：无密码时无法校验，需要进入导入页输入密码。 */
+    LOCKED,
+}
+
+/** 历史备份一键校验的结果：状态、短标签与说明文字。 */
+data class HistoryVerification(
+    val status: HistoryVerificationStatus,
+    val label: String,
+    val detail: String,
+)

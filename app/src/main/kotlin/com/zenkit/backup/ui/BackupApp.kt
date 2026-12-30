@@ -290,6 +290,7 @@ private fun BackupContent(
                                         tab = MainTab.IMPORT
                                     },
                                     onRenameBackup = viewModel::renameBackup,
+                                    onVerifyBackup = viewModel::verifyHistoryBackup,
                                     onDeleteBackup = viewModel::deleteBackup,
                                     onStartBackup = { tab = MainTab.HOME },
                                 )
