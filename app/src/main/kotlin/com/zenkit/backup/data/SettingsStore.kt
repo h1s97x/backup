@@ -15,6 +15,7 @@ object BackupSettingsCodec {
         linkedMapOf(
             "version" to VERSION,
             "theme" to settings.themeMode.name,
+            "defaultContacts" to settings.defaultContacts,
             "defaultSms" to settings.defaultSms,
             "defaultCallLogs" to settings.defaultCallLogs,
             "defaultCalendar" to settings.defaultCalendar,
@@ -28,6 +29,8 @@ object BackupSettingsCodec {
         if (obj.int("version", 0) != VERSION) return BackupSettings()
         return BackupSettings(
             themeMode = ThemeMode.fromName(obj.strOrNull("theme")),
+            // 旧版本设置 JSON 没有联系人默认项字段，缺省勾选联系人
+            defaultContacts = obj.bool("defaultContacts", true),
             defaultSms = obj.bool("defaultSms", true),
             defaultCallLogs = obj.bool("defaultCallLogs", true),
             defaultCalendar = obj.bool("defaultCalendar", true),

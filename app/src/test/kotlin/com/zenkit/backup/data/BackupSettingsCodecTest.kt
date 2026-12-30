@@ -25,6 +25,8 @@ class BackupSettingsCodecTest {
         val settings = BackupSettingsCodec.decode(null)
         assertEquals(BackupSettings(), settings)
         assertEquals(ThemeMode.SYSTEM, settings.themeMode)
+        assertEquals(true, settings.defaultContacts)
+        assertEquals(true, settings.defaultSelection().contacts)
         assertEquals(true, settings.defaultSelection().sms)
         assertEquals(true, settings.defaultSelection().callLogs)
         assertEquals(true, settings.defaultSelection().calendar)
@@ -46,6 +48,7 @@ class BackupSettingsCodecTest {
             """{"version":1,"theme":"DARK","defaultSms":false,"defaultCallLogs":true,"defaultCalendar":false}""",
         )
         assertEquals(ThemeMode.DARK, legacy.themeMode)
+        assertEquals(true, legacy.defaultContacts)
         assertEquals(false, legacy.dynamicColor)
         assertEquals(false, legacy.defaultSms)
         assertEquals(false, BackupSettingsCodec.decode("""{"version":1,"dynamicColor":"yes"}""").dynamicColor)
@@ -57,6 +60,7 @@ class BackupSettingsCodecTest {
         val store = PreferencesSettingsStore(kv)
         val custom = BackupSettings(
             themeMode = ThemeMode.DARK,
+            defaultContacts = false,
             defaultSms = false,
             defaultCallLogs = true,
             defaultCalendar = false,
@@ -84,9 +88,10 @@ class BackupSettingsCodecTest {
         assertEquals(BackupSettings(), BackupSettingsCodec.decode("""{"theme":"DARK"}"""))
 
         val mixed = BackupSettingsCodec.decode(
-            """{"version":1,"theme":123,"defaultSms":"false","defaultCallLogs":0,"defaultCalendar":"TRUE","dynamicColor":1}""",
+            """{"version":1,"theme":123,"defaultContacts":false,"defaultSms":"false","defaultCallLogs":0,"defaultCalendar":"TRUE","dynamicColor":1}""",
         )
         assertEquals(ThemeMode.SYSTEM, mixed.themeMode)
+        assertFalse(mixed.defaultContacts)
         assertFalse(mixed.defaultSms)
         assertFalse(mixed.defaultCallLogs)
         assertTrue(mixed.defaultCalendar)
@@ -110,6 +115,7 @@ class BackupSettingsCodecTest {
         for (mode in ThemeMode.entries) {
             val settings = BackupSettings(
                 themeMode = mode,
+                defaultContacts = mode != ThemeMode.DARK,
                 defaultSms = mode != ThemeMode.SYSTEM,
                 defaultCallLogs = mode == ThemeMode.DARK,
                 defaultCalendar = mode != ThemeMode.LIGHT,

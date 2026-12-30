@@ -45,6 +45,9 @@ class AndroidBackupGateway(
         onProgress: (ExportStage) -> Unit,
     ): ExportResult = withContext(Dispatchers.IO) {
         try {
+            if (!selection.hasAny) {
+                return@withContext ExportResult.Failure("请至少选择一项要备份的数据")
+            }
             for (type in DataType.entries) {
                 if (selection.isSelected(type) && !isPermissionGranted(type)) {
                     return@withContext ExportResult.Failure("缺少「${permissionLabel(type)}」所需权限，请先在权限引导中完成授权")

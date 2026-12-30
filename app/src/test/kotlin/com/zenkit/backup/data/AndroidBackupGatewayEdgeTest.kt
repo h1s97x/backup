@@ -241,6 +241,31 @@ class AndroidBackupGatewayEdgeTest {
     }
 
     @Test
+    fun exportRejectsEmptySelectionAndSupportsWithoutContacts() = runBlocking {
+        val emptySource = RecordingSource()
+        val emptyStore = EdgeFileStore()
+        val empty = gateway(source = emptySource, store = emptyStore)
+            .export(BackupSelection(contacts = false, sms = false, callLogs = false, calendar = false)) {}
+        assertTrue(empty is ExportResult.Failure, empty.toString())
+        assertEquals("请至少选择一项要备份的数据", empty.message)
+        assertTrue(emptySource.reads.isEmpty())
+        assertTrue(emptyStore.written.isEmpty())
+
+        val source = RecordingSource()
+        val store = EdgeFileStore()
+        val result = gateway(source = source, store = store)
+            .export(BackupSelection(contacts = false, sms = true, callLogs = false, calendar = false)) {}
+        assertTrue(result is ExportResult.Success, result.toString())
+        assertEquals(listOf("sms"), source.reads)
+        assertEquals(BackupCounts(contacts = 0, sms = 1), result.info.counts)
+        val archive = store.written.single().second
+        val inspected = BackupFormat.inspect(archive, "sms-only.zenkitbak")
+        assertTrue(inspected is com.zenkit.backup.domain.InspectOutcome.Success, inspected.toString())
+        assertEquals(BackupCounts(sms = 1), inspected.preview.counts)
+        assertTrue(inspected.preview.payload.contacts.isEmpty())
+    }
+
+    @Test
     fun exportReadsOnlySelectedTypesAndKeepsStageOrder() = runBlocking {
         val source = RecordingSource()
         val store = EdgeFileStore()
