@@ -47,4 +47,22 @@ class UiMetricsTest {
         assertEquals(81, scaledHeightDp(54, Float.POSITIVE_INFINITY))
         assertEquals(2, scaledHeightDp(1, Float.POSITIVE_INFINITY))
     }
+
+    @Test
+    fun contentColumnWidthKeepsPhoneWidthsAndCapsWideScreens() {
+        assertEquals(360, contentColumnWidthDp(360))
+        assertEquals(411, contentColumnWidthDp(411))
+        assertEquals(599, contentColumnWidthDp(599))
+        assertEquals(600, CONTENT_MAX_WIDTH_DP)
+        assertEquals(600, contentColumnWidthDp(600))
+        assertEquals(600, contentColumnWidthDp(720))
+        assertEquals(600, contentColumnWidthDp(1280))
+    }
+
+    @Test
+    fun contentColumnWidthHandlesNonPositiveInput() {
+        assertEquals(0, contentColumnWidthDp(0))
+        assertEquals(0, contentColumnWidthDp(-1))
+        assertEquals(1, contentColumnWidthDp(1))
+    }
 }

@@ -17,13 +17,17 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -46,6 +50,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -79,6 +84,7 @@ import com.zenkit.backup.ui.screen.SettingsScreen
 import com.zenkit.backup.ui.theme.BackupDesign
 import com.zenkit.backup.ui.theme.BackupTheme
 import com.zenkit.backup.ui.theme.resolveDarkTheme
+import kotlin.math.roundToInt
 
 private enum class MainTab(val label: String) {
     HOME("备份"),
@@ -207,101 +213,110 @@ private fun BackupContent(
                 }
             },
         ) { innerPadding ->
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
             ) {
-                AnimatedContent(
-                    targetState = showPermissions,
-                    transitionSpec = {
-                        if (targetState) {
-                            overlayEnter() togetherWith fadeOut(BackupMotion.fadeOut)
+                // 宽屏（横屏 / 折叠屏展开 / 平板）下限制主内容列宽度并居中，避免单列控件被拉伸过宽。
+                val columnWidth = contentColumnWidthDp(maxWidth.value.roundToInt()).dp
+                Box(
+                    modifier = Modifier
+                        .width(columnWidth)
+                        .fillMaxHeight()
+                        .align(Alignment.TopCenter),
+                ) {
+                    AnimatedContent(
+                        targetState = showPermissions,
+                        transitionSpec = {
+                            if (targetState) {
+                                overlayEnter() togetherWith fadeOut(BackupMotion.fadeOut)
+                            } else {
+                                fadeIn(BackupMotion.fadeIn) togetherWith overlayExit()
+                            }
+                        },
+                        label = "rootScreen",
+                    ) { permissionsVisible ->
+                        if (permissionsVisible) {
+                            PermissionsScreen(
+                                state = state,
+                                onRequestPermissions = launchPermissions,
+                                onOpenSystemSettings = { openAppSettings(context) },
+                                onRefresh = viewModel::refreshPermissions,
+                                onBack = {
+                                    viewModel.refreshPermissions()
+                                    showPermissions = false
+                                },
+                            )
                         } else {
-                            fadeIn(BackupMotion.fadeIn) togetherWith overlayExit()
-                        }
-                    },
-                    label = "rootScreen",
-                ) { permissionsVisible ->
-                    if (permissionsVisible) {
-                        PermissionsScreen(
-                            state = state,
-                            onRequestPermissions = launchPermissions,
-                            onOpenSystemSettings = { openAppSettings(context) },
-                            onRefresh = viewModel::refreshPermissions,
-                            onBack = {
-                                viewModel.refreshPermissions()
-                                showPermissions = false
-                            },
-                        )
-                    } else {
-                        AnimatedContent(
-                            targetState = tab,
-                            transitionSpec = {
-                                tabSwitchTransition(forward = targetState.ordinal > initialState.ordinal)
-                            },
-                            label = "tabContent",
-                        ) { current ->
-                            when (current) {
-                                MainTab.HOME -> HomeScreen(
-                                    state = state,
-                                    onToggleType = viewModel::toggleType,
-                                    onStartExport = { password ->
-                                        if (!viewModel.startExport(password) && state.missingSelected.isNotEmpty()) {
-                                            showPermissions = true
-                                        }
-                                    },
-                                    onOpenPermissions = { showPermissions = true },
-                                    onSaveCopy = {
-                                        val name = (state.exportResult as? ExportResult.Success)?.info?.fileName
-                                            ?: "Backup.zenkitbak"
-                                        createDocumentLauncher.launch(name)
-                                    },
-                                    onCancelExport = viewModel::cancelExport,
-                                    onDiscardPendingExport = viewModel::discardExportTask,
-                                )
+                            AnimatedContent(
+                                targetState = tab,
+                                transitionSpec = {
+                                    tabSwitchTransition(forward = targetState.ordinal > initialState.ordinal)
+                                },
+                                label = "tabContent",
+                            ) { current ->
+                                when (current) {
+                                    MainTab.HOME -> HomeScreen(
+                                        state = state,
+                                        onToggleType = viewModel::toggleType,
+                                        onStartExport = { password ->
+                                            if (!viewModel.startExport(password) && state.missingSelected.isNotEmpty()) {
+                                                showPermissions = true
+                                            }
+                                        },
+                                        onOpenPermissions = { showPermissions = true },
+                                        onSaveCopy = {
+                                            val name = (state.exportResult as? ExportResult.Success)?.info?.fileName
+                                                ?: "Backup.zenkitbak"
+                                            createDocumentLauncher.launch(name)
+                                        },
+                                        onCancelExport = viewModel::cancelExport,
+                                        onDiscardPendingExport = viewModel::discardExportTask,
+                                    )
 
-                                MainTab.IMPORT -> ImportScreen(
-                                    state = state,
-                                    onPickFile = { openDocumentLauncher.launch(arrayOf("*/*")) },
-                                    onPickLocal = { id -> viewModel.inspectBackup(id) },
-                                    onOpenPermissions = { showPermissions = true },
-                                    onClear = viewModel::clearImport,
-                                    onStrategyChange = viewModel::setRestoreStrategy,
-                                    onCancelRestore = viewModel::cancelRestore,
-                                    onSubmitPassword = viewModel::submitImportPassword,
-                                    onPrepareRestore = {
-                                        if (!viewModel.prepareRestore() && !state.contactsReady) {
-                                            showPermissions = true
-                                        }
-                                    },
-                                    onConfirmRestore = { viewModel.confirmRestorePlan() },
-                                    onRetryFailed = { viewModel.retryFailedRestore() },
-                                    onRollback = { viewModel.rollbackRestore() },
-                                    onCancelRollback = viewModel::cancelRollback,
-                                    onReverify = { viewModel.reverifyBackup() },
-                                )
+                                    MainTab.IMPORT -> ImportScreen(
+                                        state = state,
+                                        onPickFile = { openDocumentLauncher.launch(arrayOf("*/*")) },
+                                        onPickLocal = { id -> viewModel.inspectBackup(id) },
+                                        onOpenPermissions = { showPermissions = true },
+                                        onClear = viewModel::clearImport,
+                                        onStrategyChange = viewModel::setRestoreStrategy,
+                                        onCancelRestore = viewModel::cancelRestore,
+                                        onSubmitPassword = viewModel::submitImportPassword,
+                                        onPrepareRestore = {
+                                            if (!viewModel.prepareRestore() && !state.contactsReady) {
+                                                showPermissions = true
+                                            }
+                                        },
+                                        onConfirmRestore = { viewModel.confirmRestorePlan() },
+                                        onRetryFailed = { viewModel.retryFailedRestore() },
+                                        onRollback = { viewModel.rollbackRestore() },
+                                        onCancelRollback = viewModel::cancelRollback,
+                                        onReverify = { viewModel.reverifyBackup() },
+                                    )
 
-                                MainTab.HISTORY -> HistoryScreen(
-                                    state = state,
-                                    onRefresh = viewModel::refreshHistory,
-                                    onOpenBackup = { id ->
-                                        viewModel.inspectBackup(id)
-                                        tab = MainTab.IMPORT
-                                    },
-                                    onRenameBackup = viewModel::renameBackup,
-                                    onVerifyBackup = viewModel::verifyHistoryBackup,
-                                    onDeleteBackup = viewModel::deleteBackup,
-                                    onStartBackup = { tab = MainTab.HOME },
-                                )
+                                    MainTab.HISTORY -> HistoryScreen(
+                                        state = state,
+                                        onRefresh = viewModel::refreshHistory,
+                                        onOpenBackup = { id ->
+                                            viewModel.inspectBackup(id)
+                                            tab = MainTab.IMPORT
+                                        },
+                                        onRenameBackup = viewModel::renameBackup,
+                                        onVerifyBackup = viewModel::verifyHistoryBackup,
+                                        onDeleteBackup = viewModel::deleteBackup,
+                                        onStartBackup = { tab = MainTab.HOME },
+                                    )
 
-                                MainTab.SETTINGS -> SettingsScreen(
-                                    state = state,
-                                    onThemeModeChange = viewModel::setThemeMode,
-                                    onDynamicColorChange = viewModel::setDynamicColor,
-                                    onDefaultExportChange = viewModel::setDefaultExport,
-                                    onOpenPermissions = { showPermissions = true },
-                                )
+                                    MainTab.SETTINGS -> SettingsScreen(
+                                        state = state,
+                                        onThemeModeChange = viewModel::setThemeMode,
+                                        onDynamicColorChange = viewModel::setDynamicColor,
+                                        onDefaultExportChange = viewModel::setDefaultExport,
+                                        onOpenPermissions = { showPermissions = true },
+                                    )
+                                }
                             }
                         }
                     }
@@ -325,9 +340,12 @@ private fun BackupBottomBar(
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Surface(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .widthIn(max = CONTENT_MAX_WIDTH_DP.dp)
+                .fillMaxWidth(),
             shape = RoundedCornerShape(28.dp),
             color = palette.card,
             contentColor = colors.onSurface,
