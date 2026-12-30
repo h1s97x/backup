@@ -216,7 +216,12 @@ data class ExportInfo(
     val location: String,
     /** 是否使用用户密码加密导出（AES-256-CTR + HMAC-SHA256）。 */
     val encrypted: Boolean = false,
-)
+    /** 本次写入的条目清单（路径、条目数、大小与 SHA-256），用于生成备份校验信息。 */
+    val files: List<ManifestFile> = emptyList(),
+) {
+    /** 备份校验信息：条目清单、大小与校验和，可在恢复前核对。 */
+    val verification: BackupVerification get() = BackupVerification.fromExport(this)
+}
 
 sealed interface ExportResult {
     data class Success(val info: ExportInfo) : ExportResult
