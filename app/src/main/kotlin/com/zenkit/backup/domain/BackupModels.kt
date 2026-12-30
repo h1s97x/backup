@@ -214,6 +214,8 @@ data class ExportInfo(
     val counts: BackupCounts,
     val createdAt: Long,
     val location: String,
+    /** 是否使用用户密码加密导出（AES-256-CTR + HMAC-SHA256）。 */
+    val encrypted: Boolean = false,
 )
 
 sealed interface ExportResult {
@@ -227,6 +229,8 @@ data class ImportPreview(
     val sizeBytes: Long,
     val manifest: BackupManifest,
     val payload: BackupPayload,
+    /** 来源备份是否为密码加密文件（已解密并通过 HMAC 校验）。 */
+    val encrypted: Boolean = false,
 ) {
     val counts: BackupCounts get() = payload.counts()
 }
@@ -234,6 +238,9 @@ data class ImportPreview(
 sealed interface InspectResult {
     data class Success(val preview: ImportPreview) : InspectResult
     data class Failure(val message: String) : InspectResult
+
+    /** 备份已加密，需要用户输入密码后重新校验。 */
+    data object NeedsPassword : InspectResult
 }
 
 /** 恢复联系人时对「本机已存在联系人」的处理方式。 */

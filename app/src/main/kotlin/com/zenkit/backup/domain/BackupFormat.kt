@@ -33,6 +33,9 @@ data class WrittenArchive(
 sealed interface InspectOutcome {
     data class Success(val preview: ImportPreview) : InspectOutcome
     data class Failure(val message: String) : InspectOutcome
+
+    /** 备份已加密，需要用户输入密码后重新校验。 */
+    data object NeedsPassword : InspectOutcome
 }
 
 /**
@@ -296,14 +299,20 @@ object BackupFormat {
      * 流式写入归档到 [output]（不会关闭 [output]）：
      * 1) 每个选中的载荷条目流式编码到 [spoolDir] 下的临时文件，同时统计字节数与 SHA-256；
      * 2) 由条目元数据生成 manifest.json 与 checksums.sha256；
-     * 3) 按清单、校验、载荷顺序流式压缩写入 ZIP，并同步统计归档总大小与 SHA-256；
+     * 3) 按清单、校验、载荷顺序流式压缩写入 ZIP（[password] 非空时对整个 ZIP 流式加密并附 HMAC 标签），
+     *    同步统计最终文件总大小与 SHA-256；
      * 4) 结束时删除全部临时条目文件。
      */
     fun writeArchive(
         request: BackupArchiveBuildRequest,
         output: OutputStream,
         spoolDir: File,
+        password: String? = null,
     ): WrittenArchive {
+        if (password != null) {
+            val error = BackupCrypto.validatePassword(password)
+            if (error != null) throw IllegalArgumentException(error)
+        }
         val payload = request.payload
         val dir = preparedSpoolDir(spoolDir)
         val spooled = LinkedHashMap<String, SpoolEntry>()
@@ -356,7 +365,12 @@ object BackupFormat {
             }
             val archiveDigest = MessageDigest.getInstance("SHA-256")
             val archiveCounter = CountingDigestOutputStream(NonClosingOutputStream(output), archiveDigest)
-            ZipOutputStream(BufferedOutputStream(archiveCounter, BUFFER_SIZE)).use { zip ->
+            val sink: OutputStream = if (password != null) {
+                BackupCrypto.beginSeal(archiveCounter, password)
+            } else {
+                archiveCounter
+            }
+            ZipOutputStream(BufferedOutputStream(sink, BUFFER_SIZE)).use { zip ->
                 fun putBytes(name: String, data: ByteArray) {
                     val entry = ZipEntry(name)
                     entry.time = request.createdAt
@@ -438,33 +452,60 @@ object BackupFormat {
         }
     }
 
-    fun inspect(bytes: ByteArray, fileName: String): InspectOutcome {
+    fun inspect(bytes: ByteArray, fileName: String, password: String? = null): InspectOutcome {
         if (bytes.isEmpty()) return InspectOutcome.Failure("备份文件为空")
-        return inspect(ByteArrayInputStream(bytes), bytes.size.toLong(), fileName, null)
+        return inspect(ByteArrayInputStream(bytes), bytes.size.toLong(), fileName, null, password)
     }
 
     /**
      * 流式校验归档：逐条目解压到 [spoolDir]（为空时使用独立临时目录），同时计算大小与 SHA-256，
      * 流读取结束后再完成清单、校验文件与载荷解析；不把归档整体读入内存。
      * [sizeBytes] 为归档文件大小，未知时可传负数。
+     * 兼容未加密的旧 ZIP 备份；检测到加密备份时需提供 [password]，缺少密码返回 [InspectOutcome.NeedsPassword]，
+     * 密码错误或密文被篡改分别返回明确错误提示。
      */
     fun inspect(
         stream: InputStream,
         sizeBytes: Long,
         fileName: String,
         spoolDir: File? = null,
+        password: String? = null,
     ): InspectOutcome {
         if (sizeBytes == 0L) return InspectOutcome.Failure("备份文件为空")
+        val decrypting: BackupCrypto.DecryptingInputStream?
+        val zipSource: InputStream
+        when (val opened = BackupCrypto.open(stream, password)) {
+            is BackupCrypto.OpenResult.NeedsPassword -> return InspectOutcome.NeedsPassword
+            is BackupCrypto.OpenResult.Error -> return InspectOutcome.Failure(opened.message)
+            is BackupCrypto.OpenResult.Plain -> {
+                decrypting = null
+                zipSource = opened.stream
+            }
+            is BackupCrypto.OpenResult.Decrypted -> {
+                decrypting = opened.stream
+                zipSource = NonClosingInputStream(opened.stream)
+            }
+        }
         val ownsDir = spoolDir == null
         val tempDir = spoolDir?.let { preparedSpoolDir(it) } ?: createTempSpoolDir()
-        val counting = CountingInputStream(stream)
+        val counting = CountingInputStream(zipSource)
         var storedEntries: LinkedHashMap<String, StoredEntry>? = null
         try {
             val loaded = try {
-                readZipEntriesStreaming(counting, tempDir)
+                val entries = readZipEntriesStreaming(counting, tempDir)
+                if (decrypting != null) decrypting.drainAndVerify()
+                entries
+            } catch (_: BackupCrypto.BackupCorruptedException) {
+                return InspectOutcome.Failure(BackupCrypto.MESSAGE_CORRUPTED)
             } catch (e: InspectException) {
+                if (decrypting != null && !drainQuietly(decrypting)) {
+                    return InspectOutcome.Failure(BackupCrypto.MESSAGE_CORRUPTED)
+                }
                 return InspectOutcome.Failure(e.message ?: "备份文件损坏")
             } catch (_: Exception) {
+                if (decrypting != null && !drainQuietly(decrypting)) {
+                    return InspectOutcome.Failure(BackupCrypto.MESSAGE_CORRUPTED)
+                }
                 return InspectOutcome.Failure("备份文件不是有效的 ZIP 归档或已损坏")
             }
             storedEntries = loaded
@@ -552,13 +593,29 @@ object BackupFormat {
                     sizeBytes = archiveSize,
                     manifest = manifest,
                     payload = payload,
+                    encrypted = decrypting != null,
                 ),
             )
         } finally {
             storedEntries?.values?.forEach { it.file.delete() }
+            if (decrypting != null) {
+                try {
+                    decrypting.close()
+                } catch (_: Exception) {
+                    // 关闭失败不影响已完成的校验结果清理。
+                }
+            }
             if (ownsDir) tempDir.delete()
         }
     }
+
+    private fun drainQuietly(stream: BackupCrypto.DecryptingInputStream): Boolean =
+        try {
+            stream.drainAndVerify()
+            true
+        } catch (_: Exception) {
+            false
+        }
 
     private fun decodePayload(manifest: BackupManifest, entries: Map<String, StoredEntry>): BackupPayload {
         var contacts: List<ContactRecord> = emptyList()
@@ -764,6 +821,15 @@ object BackupFormat {
         }
 
         override fun close() = input.close()
+    }
+
+    /** 不真正关闭底层流，便于外层显式控制解密流的校验与关闭时机。 */
+    private class NonClosingInputStream(private val input: InputStream) : InputStream() {
+        override fun read(): Int = input.read()
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int = input.read(b, off, len)
+
+        override fun close() = Unit
     }
 
     /** 不真正关闭底层流，仅刷新，便于 writeArchive 在不接管调用方流生命周期的情况下完成 ZIP 收尾。 */

@@ -3,12 +3,17 @@ package com.zenkit.backup.domain
 interface BackupGateway {
     fun isPermissionGranted(type: DataType): Boolean
 
-    suspend fun export(selection: BackupSelection, onProgress: (ExportStage) -> Unit): ExportResult
+    /** 导出所选类别；[password] 非空时对归档整体加密。 */
+    suspend fun export(
+        selection: BackupSelection,
+        password: String? = null,
+        onProgress: (ExportStage) -> Unit,
+    ): ExportResult
 
     suspend fun listHistory(): List<HistoryEntry>
 
-    /** 读取并校验指定备份（历史条目 id 或系统文件选择器返回的 content:// URI）。 */
-    suspend fun inspect(id: String): InspectResult
+    /** 读取并校验指定备份（历史条目 id 或系统文件选择器返回的 content:// URI）；加密备份需提供 [password]。 */
+    suspend fun inspect(id: String, password: String? = null): InspectResult
 
     suspend fun restoreContacts(
         payload: BackupPayload,
