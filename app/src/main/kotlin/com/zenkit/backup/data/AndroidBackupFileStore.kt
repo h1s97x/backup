@@ -5,15 +5,13 @@ import android.os.Build
 import android.os.Environment
 import com.zenkit.backup.domain.BackupFiles
 import com.zenkit.backup.domain.BackupFormat
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
-import java.io.InputStream
-
-class BackupTooLargeException : Exception("备份文件超过 64 MB 上限，当前版本暂不支持")
+import java.io.OutputStream
 
 /**
  * 本地设置、权限与历史读取辅助（Android 实现）。
+ * 备份文件写入、读取与另存均为流式拷贝，不把整个归档读入内存。
  */
 class AndroidBackupFileStore(context: Context) : BackupFileStore {
     private val appContext = context.applicationContext
@@ -25,13 +23,14 @@ class AndroidBackupFileStore(context: Context) : BackupFileStore {
     override val locationLabel: String
         get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "文档/${BackupFiles.DIR_NAME}" else "应用专属文档/${BackupFiles.DIR_NAME}"
 
-    override fun writeBackup(fileName: String, bytes: ByteArray): String = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        writeToMediaStore(fileName, bytes)
-    } else {
-        writeToLegacyDir(fileName, bytes)
-    }
+    override fun writeBackup(fileName: String, write: (OutputStream) -> Unit): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            writeToMediaStore(fileName, write)
+        } else {
+            writeToLegacyDir(fileName, write)
+        }
 
-    private fun writeToMediaStore(fileName: String, bytes: ByteArray): String {
+    private fun writeToMediaStore(fileName: String, write: (OutputStream) -> Unit): String {
         val collection = android.provider.MediaStore.Files.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val values = android.content.ContentValues().apply {
             put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
@@ -42,8 +41,12 @@ class AndroidBackupFileStore(context: Context) : BackupFileStore {
         val uri = contentResolver.insert(collection, values)
             ?: throw IOException("无法在文档目录创建备份文件")
         try {
-            contentResolver.openOutputStream(uri, "w")?.use { it.write(bytes) }
+            val stream = contentResolver.openOutputStream(uri, "w")
                 ?: throw IOException("无法写入备份文件")
+            stream.use { out ->
+                write(out)
+                out.flush()
+            }
             val done = android.content.ContentValues().apply {
                 put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
             }
@@ -59,10 +62,18 @@ class AndroidBackupFileStore(context: Context) : BackupFileStore {
         return uri.toString()
     }
 
-    private fun writeToLegacyDir(fileName: String, bytes: ByteArray): String {
+    private fun writeToLegacyDir(fileName: String, write: (OutputStream) -> Unit): String {
         val dir = docsDir(BackupFiles.DIR_NAME).apply { mkdirs() }
         val file = File(dir, fileName)
-        file.writeBytes(bytes)
+        try {
+            file.outputStream().buffered().use { out ->
+                write(out)
+                out.flush()
+            }
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
         return file.absolutePath
     }
 
@@ -130,32 +141,43 @@ class AndroidBackupFileStore(context: Context) : BackupFileStore {
         return metas.sortedByDescending { it.dateAddedMillis }
     }
 
-    override fun readBytes(id: String, maxBytes: Int): ByteArray {
-        val stream = openStream(id) ?: throw IOException("无法读取备份文件")
-        return stream.use { input ->
-            val out = ByteArrayOutputStream()
-            val buffer = ByteArray(8192)
-            var total = 0
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                total += read
-                if (total > maxBytes) throw BackupTooLargeException()
-                out.write(buffer, 0, read)
+    override fun openBackup(id: String): OpenedBackup? {
+        if (id.startsWith("content://")) {
+            val uri = android.net.Uri.parse(id)
+            val size = querySize(uri)
+            val stream = contentResolver.openInputStream(uri) ?: return null
+            return OpenedBackup(stream, size)
+        }
+        val file = File(id)
+        if (!file.exists()) return null
+        return OpenedBackup(file.inputStream(), file.length())
+    }
+
+    private fun querySize(uri: android.net.Uri): Long {
+        val columns = arrayOf(
+            android.provider.OpenableColumns.SIZE,
+            android.provider.MediaStore.MediaColumns.SIZE,
+        )
+        for (column in columns) {
+            try {
+                val size = contentResolver.query(uri, arrayOf(column), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else -1L
+                } ?: -1L
+                if (size >= 0L) return size
+            } catch (_: Exception) {
+                // 某些文件选择器 URI 不支持按列查询，继续尝试下一种方式
             }
-            out.toByteArray()
+        }
+        return try {
+            val length = contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+            if (length >= 0L) length else -1L
+        } catch (_: Exception) {
+            -1L
         }
     }
 
-    private fun openStream(id: String): InputStream? = if (id.startsWith("content://")) {
-        contentResolver.openInputStream(android.net.Uri.parse(id))
-    } else {
-        val file = File(id)
-        if (file.exists()) file.inputStream() else null
-    }
-
     override fun readManifestBytes(id: String): ByteArray? = try {
-        openStream(id)?.use { BackupFormat.extractManifestBytes(it) }
+        openBackup(id)?.stream?.use { BackupFormat.extractManifestBytes(it) }
     } catch (_: Exception) {
         null
     }
@@ -214,12 +236,19 @@ class AndroidBackupFileStore(context: Context) : BackupFileStore {
 
     override fun copyToUri(id: String, targetUri: String): Boolean {
         return try {
-            val bytes = readBytes(id, BackupFormat.MAX_ARCHIVE_BYTES)
-            val out = contentResolver.openOutputStream(android.net.Uri.parse(targetUri), "wt")
-                ?: return false
-            out.use { stream ->
-                stream.write(bytes)
-                stream.flush()
+            val source = openBackup(id)?.stream ?: return false
+            source.use { input ->
+                val out = contentResolver.openOutputStream(android.net.Uri.parse(targetUri), "wt")
+                    ?: return false
+                out.use { stream ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        stream.write(buffer, 0, read)
+                    }
+                    stream.flush()
+                }
             }
             true
         } catch (_: Exception) {

@@ -1,5 +1,8 @@
 package com.zenkit.backup.data
 
+import java.io.InputStream
+import java.io.OutputStream
+
 data class StoredBackupMeta(
     val id: String,
     val fileName: String,
@@ -7,15 +10,24 @@ data class StoredBackupMeta(
     val dateAddedMillis: Long,
 )
 
+data class OpenedBackup(
+    val stream: InputStream,
+    val sizeBytes: Long,
+)
+
 interface BackupFileStore {
     val locationLabel: String
 
-    /** 写入备份文件，返回后续可读取的 id（content:// URI 或绝对路径）。 */
-    fun writeBackup(fileName: String, bytes: ByteArray): String
+    /**
+     * 流式写入备份文件：把输出流交给 [write] 写入内容，返回后续可读取的 id（content:// URI 或绝对路径）。
+     * 写入失败时由实现负责清理未完成的文件。
+     */
+    fun writeBackup(fileName: String, write: (OutputStream) -> Unit): String
 
     fun listBackups(): List<StoredBackupMeta>
 
-    fun readBytes(id: String, maxBytes: Int): ByteArray
+    /** 以流方式打开备份文件；无法打开时返回 null，[OpenedBackup.sizeBytes] 未知时为负数。 */
+    fun openBackup(id: String): OpenedBackup?
 
     fun readManifestBytes(id: String): ByteArray?
 

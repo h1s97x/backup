@@ -81,9 +81,11 @@ class AndroidBackupGatewayEdgeTest {
         var writeError: Exception? = null
         var listError: Exception? = null
 
-        override fun writeBackup(fileName: String, bytes: ByteArray): String {
+        override fun writeBackup(fileName: String, write: (java.io.OutputStream) -> Unit): String {
             writeError?.let { throw it }
-            written.add(fileName to bytes)
+            val out = java.io.ByteArrayOutputStream()
+            write(out)
+            written.add(fileName to out.toByteArray())
             return "id-${written.size}"
         }
 
@@ -92,9 +94,10 @@ class AndroidBackupGatewayEdgeTest {
             return metas
         }
 
-        override fun readBytes(id: String, maxBytes: Int): ByteArray {
+        override fun openBackup(id: String): OpenedBackup {
             bytesErrors[id]?.let { throw it }
-            return bytesById[id] ?: throw java.io.FileNotFoundException("missing $id")
+            val bytes = bytesById[id] ?: throw java.io.FileNotFoundException("missing $id")
+            return OpenedBackup(bytes.inputStream(), bytes.size.toLong())
         }
 
         override fun readManifestBytes(id: String): ByteArray? {
@@ -260,13 +263,8 @@ class AndroidBackupGatewayEdgeTest {
     }
 
     @Test
-    fun exportMapsTooLargeAndUnknownWriteFailures() = runBlocking {
+    fun exportMapsWriteAndReadFailures() = runBlocking {
         val selection = BackupSelection(sms = false, callLogs = false, calendar = false)
-
-        val tooLargeStore = EdgeFileStore().apply { writeError = BackupTooLargeException() }
-        val tooLarge = gateway(store = tooLargeStore).export(selection) {}
-        assertTrue(tooLarge is ExportResult.Failure, tooLarge.toString())
-        assertEquals("备份文件超过 64 MB 上限，当前版本暂不支持", tooLarge.message)
 
         val fullStore = EdgeFileStore().apply { writeError = RuntimeException("磁盘已满") }
         val full = gateway(store = fullStore).export(selection) {}
@@ -278,12 +276,12 @@ class AndroidBackupGatewayEdgeTest {
         assertTrue(blank is ExportResult.Failure)
         assertEquals("备份失败：未知错误", blank.message)
 
-        val readTooLarge = object : RecordingSource() {
-            override fun readSms(): List<SmsRecord> = throw BackupTooLargeException()
+        val readDenied = object : RecordingSource() {
+            override fun readSms(): List<SmsRecord> = throw SecurityException("denied")
         }
-        val readResult = gateway(source = readTooLarge).export(BackupSelection(callLogs = false, calendar = false)) {}
+        val readResult = gateway(source = readDenied).export(BackupSelection(callLogs = false, calendar = false)) {}
         assertTrue(readResult is ExportResult.Failure)
-        assertEquals("备份文件超过 64 MB 上限，当前版本暂不支持", readResult.message)
+        assertEquals("读取数据时权限被拒绝，请重新完成授权后再试", readResult.message)
     }
 
     @Test
@@ -325,9 +323,8 @@ class AndroidBackupGatewayEdgeTest {
     }
 
     @Test
-    fun inspectMapsReadFailuresAndTooLarge() = runBlocking {
+    fun inspectMapsReadFailures() = runBlocking {
         val cases = listOf<Pair<Exception, String>>(
-            BackupTooLargeException() to "备份文件超过 64 MB 上限，当前版本暂不支持",
             SecurityException("denied") to "没有读取该文件的权限，请重新选择备份文件",
             IllegalStateException("boom") to "无法读取备份文件：boom",
             IllegalStateException() to "无法读取备份文件：未知错误",
@@ -338,6 +335,10 @@ class AndroidBackupGatewayEdgeTest {
             assertTrue(result is InspectResult.Failure, result.toString())
             assertEquals(message, result.message)
         }
+
+        val missing = gateway(store = EdgeFileStore()).inspect("missing")
+        assertTrue(missing is InspectResult.Failure)
+        assertEquals("无法读取备份文件：missing missing", missing.message)
 
         val resolveDenied = EdgeFileStore().apply {
             bytesById["id"] = "anything".toByteArray()

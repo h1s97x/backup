@@ -20,8 +20,12 @@ import com.zenkit.backup.domain.InspectResult
 import com.zenkit.backup.domain.RestoreOptions
 import com.zenkit.backup.domain.RestoreSummary
 import com.zenkit.backup.domain.SmsRecord
+import com.zenkit.backup.domain.WrittenArchive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
 
 class AndroidBackupGateway(
     private val appVersion: String,
@@ -30,6 +34,7 @@ class AndroidBackupGateway(
     private val fileStore: BackupFileStore,
     private val contactRestorer: ContactRestorer,
     private val now: () -> Long = System::currentTimeMillis,
+    private val spoolDir: File = File(System.getProperty("java.io.tmpdir") ?: "."),
 ) : BackupGateway {
 
     override fun isPermissionGranted(type: DataType): Boolean =
@@ -76,32 +81,32 @@ class AndroidBackupGateway(
             onProgress(ExportStage.PACKING)
             val createdAt = now()
             val payload = BackupPayload(contacts = contacts, sms = sms, callLogs = callLogs, calendarEvents = events)
-            val built = BackupFormat.buildArchive(
-                BackupArchiveBuildRequest(
-                    payload = payload,
-                    selection = selection,
-                    appVersion = appVersion,
-                    createdAt = createdAt,
-                    device = source.deviceInfo(),
-                ),
+            val request = BackupArchiveBuildRequest(
+                payload = payload,
+                selection = selection,
+                appVersion = appVersion,
+                createdAt = createdAt,
+                device = source.deviceInfo(),
             )
             onProgress(ExportStage.SAVING)
             val fileName = BackupFiles.generateFileName(createdAt)
-            fileStore.writeBackup(fileName, built.bytes)
+            var written: WrittenArchive? = null
+            fileStore.writeBackup(fileName) { out ->
+                written = BackupFormat.writeArchive(request, out, spoolDir)
+            }
+            val archive = written ?: throw IOException("备份写入未完成")
             ExportResult.Success(
                 ExportInfo(
                     fileName = fileName,
-                    sizeBytes = built.bytes.size.toLong(),
-                    checksum = BackupFormat.sha256Hex(built.bytes),
-                    counts = built.manifest.counts,
+                    sizeBytes = archive.sizeBytes,
+                    checksum = archive.checksum,
+                    counts = archive.manifest.counts,
                     createdAt = createdAt,
                     location = fileStore.locationLabel,
                 ),
             )
         } catch (_: SecurityException) {
             ExportResult.Failure("读取数据时权限被拒绝，请重新完成授权后再试")
-        } catch (e: BackupTooLargeException) {
-            ExportResult.Failure(e.message ?: "备份文件过大")
         } catch (e: Exception) {
             ExportResult.Failure("备份失败：${e.message ?: "未知错误"}")
         }
@@ -133,14 +138,15 @@ class AndroidBackupGateway(
 
     override suspend fun inspect(id: String): InspectResult = withContext(Dispatchers.IO) {
         try {
-            val bytes = fileStore.readBytes(id, BackupFormat.MAX_ARCHIVE_BYTES)
             val fileName = fileStore.resolveFileName(id)
-            when (val outcome = BackupFormat.inspect(bytes, fileName)) {
+            val opened = fileStore.openBackup(id) ?: throw FileNotFoundException("无法读取备份文件")
+            val outcome = opened.stream.use { stream ->
+                BackupFormat.inspect(stream, opened.sizeBytes, fileName, spoolDir)
+            }
+            when (outcome) {
                 is InspectOutcome.Success -> InspectResult.Success(outcome.preview)
                 is InspectOutcome.Failure -> InspectResult.Failure(outcome.message)
             }
-        } catch (e: BackupTooLargeException) {
-            InspectResult.Failure(e.message ?: "备份文件过大")
         } catch (_: SecurityException) {
             InspectResult.Failure("没有读取该文件的权限，请重新选择备份文件")
         } catch (e: Exception) {

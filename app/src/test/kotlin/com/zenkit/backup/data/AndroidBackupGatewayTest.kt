@@ -51,19 +51,20 @@ class AndroidBackupGatewayTest {
         val files = LinkedHashMap<String, Pair<String, ByteArray>>()
         var counter = 0
         override val locationLabel: String = "文档/Backup"
-        override fun writeBackup(fileName: String, bytes: ByteArray): String {
+        override fun writeBackup(fileName: String, write: (java.io.OutputStream) -> Unit): String {
             counter++
             val id = "content://media/external/file/$counter"
-            files[id] = fileName to bytes
+            val out = java.io.ByteArrayOutputStream()
+            write(out)
+            files[id] = fileName to out.toByteArray()
             return id
         }
         override fun listBackups(): List<StoredBackupMeta> = files.map { (id, value) ->
             StoredBackupMeta(id, value.first, value.second.size.toLong(), 1_767_000_000_000)
         }.reversed()
-        override fun readBytes(id: String, maxBytes: Int): ByteArray {
+        override fun openBackup(id: String): OpenedBackup {
             val bytes = files[id]?.second ?: throw java.io.FileNotFoundException("not found")
-            if (bytes.size > maxBytes) throw BackupTooLargeException()
-            return bytes
+            return OpenedBackup(bytes.inputStream(), bytes.size.toLong())
         }
         override fun readManifestBytes(id: String): ByteArray? =
             files[id]?.second?.let { BackupFormat.extractManifestBytes(it.inputStream()) }
