@@ -2,7 +2,7 @@
 
 本项目的所有重要变更都会记录在此文件，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [未发布]
+## [0.0.3] - 2026-12-31
 
 ### 变更
 - 备份历史一键校验：历史卡片新增「校验」操作，直接调用网关 `inspect` 逐文件 SHA-256 校验并交叉核对清单，不进入导入流程也不改动导入状态；完成后在卡片显示结果行（通过时展示条目数与大小、失败展示中文原因、加密备份显示「已加密」并提示进入导入页输入密码）；校验中按钮显示「校验中…」并禁用，恢复中、导入校验中或已有校验在途时拦截；刷新历史时清理已移除备份的校验结果与在途状态。新增 `HistoryVerification` / `HistoryVerificationStatus` 与 `BackupViewModelHistoryVerifyTest`（9 项）。
