@@ -56,6 +56,7 @@ class BackupViewModel(
         val settings = settingsStore.load()
         val defaults = settings.defaultSelection()
         val selection = BackupSelection(
+            contacts = savedState.get<Boolean>(KEY_SELECTION_CONTACTS) ?: defaults.contacts,
             sms = savedState.get<Boolean>(KEY_SELECTION_SMS) ?: defaults.sms,
             callLogs = savedState.get<Boolean>(KEY_SELECTION_CALL_LOGS) ?: defaults.callLogs,
             calendar = savedState.get<Boolean>(KEY_SELECTION_CALENDAR) ?: defaults.calendar,
@@ -74,6 +75,7 @@ class BackupViewModel(
     }
 
     private fun persistSelection(selection: BackupSelection) {
+        savedState[KEY_SELECTION_CONTACTS] = selection.contacts
         savedState[KEY_SELECTION_SMS] = selection.sms
         savedState[KEY_SELECTION_CALL_LOGS] = selection.callLogs
         savedState[KEY_SELECTION_CALENDAR] = selection.calendar
@@ -135,7 +137,6 @@ class BackupViewModel(
     }
 
     fun toggleType(type: DataType, enabled: Boolean) {
-        if (type == DataType.CONTACTS) return
         val updated = _state.value.selection.with(type, enabled)
         persistSelection(updated)
         _state.update { it.copy(selection = updated) }
@@ -151,15 +152,14 @@ class BackupViewModel(
     }
 
     fun setDefaultExport(type: DataType, enabled: Boolean) {
-        if (type == DataType.CONTACTS) return
         val updatedSelection = _state.value.selection.with(type, enabled)
         persistSelection(updatedSelection)
         updateSettings { settings ->
             when (type) {
+                DataType.CONTACTS -> settings.copy(defaultContacts = enabled)
                 DataType.SMS -> settings.copy(defaultSms = enabled)
                 DataType.CALL_LOGS -> settings.copy(defaultCallLogs = enabled)
                 DataType.CALENDAR -> settings.copy(defaultCalendar = enabled)
-                DataType.CONTACTS -> settings
             }
         }
         _state.update { it.copy(selection = updatedSelection) }
@@ -178,6 +178,10 @@ class BackupViewModel(
     fun startExport(): Boolean {
         val snapshot = _state.value
         if (snapshot.exporting) return false
+        if (!snapshot.hasSelection) {
+            postMessage("请至少选择一项要备份的数据")
+            return false
+        }
         val missing = snapshot.missingSelected
         if (missing.isNotEmpty()) {
             postMessage("还有 ${missing.size} 项数据未授权（${missing.joinToString("、") { typeLabel(it) }}），请先在权限引导中完成授权")
@@ -503,6 +507,7 @@ class BackupViewModel(
 
     companion object {
         private const val RESTORE_IN_PROGRESS_MESSAGE = "正在恢复联系人，请稍候或先取消恢复"
+        private const val KEY_SELECTION_CONTACTS = "selection_contacts"
         private const val KEY_SELECTION_SMS = "selection_sms"
         private const val KEY_SELECTION_CALL_LOGS = "selection_call_logs"
         private const val KEY_SELECTION_CALENDAR = "selection_calendar"

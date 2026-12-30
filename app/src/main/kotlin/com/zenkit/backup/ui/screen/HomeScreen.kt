@@ -67,7 +67,6 @@ import com.zenkit.backup.ui.components.CallGlyph
 import com.zenkit.backup.ui.components.CheckCircleGlyph
 import com.zenkit.backup.ui.components.ChevronRightGlyph
 import com.zenkit.backup.ui.components.ContactsGlyph
-import com.zenkit.backup.ui.components.LockGlyph
 import com.zenkit.backup.ui.components.PrimaryButton
 import com.zenkit.backup.ui.components.SecondaryButton
 import com.zenkit.backup.ui.components.SectionLabel
@@ -169,7 +168,6 @@ fun HomeScreen(
                     DataTypeRow(
                         type = type,
                         checked = state.selection.isSelected(type),
-                        locked = type == DataType.CONTACTS,
                         granted = state.permissions[type] == true,
                         onToggle = { enabled -> onToggleType(type, enabled) },
                     )
@@ -193,7 +191,26 @@ fun HomeScreen(
                 .staggeredAppear(index = 4, key = "homeAction"),
         ) {
             val missing = state.missingSelected
-            if (missing.isNotEmpty()) {
+            if (!state.hasSelection) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    WarningGlyph(
+                        modifier = Modifier.size(16.dp),
+                        tint = palette.warningContent,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "请至少选择一项要备份的数据",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.warningContent,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+            } else if (missing.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -216,7 +233,7 @@ fun HomeScreen(
             PrimaryButton(
                 text = if (state.exporting) "正在备份…" else "开始备份",
                 onClick = onStartExport,
-                enabled = !state.exporting,
+                enabled = !state.exporting && state.hasSelection,
                 loading = state.exporting,
             )
         }
@@ -449,7 +466,6 @@ private fun PermissionSummaryCard(
 private fun DataTypeRow(
     type: DataType,
     checked: Boolean,
-    locked: Boolean,
     granted: Boolean,
     onToggle: (Boolean) -> Unit,
 ) {
@@ -460,7 +476,6 @@ private fun DataTypeRow(
             .fillMaxWidth()
             .tappable(
                 onClick = { onToggle(!checked) },
-                enabled = !locked,
                 pressedScale = 0.985f,
                 role = Role.Switch,
                 toggle = ToggleableState(checked),
@@ -486,9 +501,7 @@ private fun DataTypeRow(
                     color = colors.onSurface,
                 )
                 Spacer(Modifier.width(6.dp))
-                if (locked) {
-                    BadgeChip("必选", colors.primaryContainer, colors.onPrimaryContainer)
-                } else if (!granted) {
+                if (!granted && checked) {
                     BadgeChip("未授权", palette.warningContainer, palette.warningContent)
                 }
             }
@@ -500,21 +513,17 @@ private fun DataTypeRow(
             )
         }
         Spacer(Modifier.width(8.dp))
-        if (locked) {
-            LockGlyph(modifier = Modifier.size(18.dp), tint = palette.mutedText)
-        } else {
-            Switch(
-                checked = checked,
-                onCheckedChange = onToggle,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = colors.onPrimary,
-                    checkedTrackColor = colors.primary,
-                    uncheckedThumbColor = palette.mutedText,
-                    uncheckedTrackColor = palette.innerTile,
-                    uncheckedBorderColor = palette.cardBorder,
-                ),
-            )
-        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onToggle,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = colors.onPrimary,
+                checkedTrackColor = colors.primary,
+                uncheckedThumbColor = palette.mutedText,
+                uncheckedTrackColor = palette.innerTile,
+                uncheckedBorderColor = palette.cardBorder,
+            ),
+        )
     }
 }
 

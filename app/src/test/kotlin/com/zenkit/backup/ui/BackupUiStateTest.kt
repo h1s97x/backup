@@ -50,6 +50,25 @@ class BackupUiStateTest {
     }
 
     @Test
+    fun selectionCanExcludeContactsAndRequireAtLeastOneType() {
+        val withoutContacts = BackupUiState(
+            selection = BackupSelection(contacts = false, sms = true, callLogs = false, calendar = false),
+            permissions = mapOf(DataType.SMS to true),
+        )
+        assertTrue(withoutContacts.hasSelection)
+        assertEquals(emptyList(), withoutContacts.missingSelected)
+        assertFalse(withoutContacts.contactsReady)
+
+        val none = BackupUiState(
+            selection = BackupSelection(contacts = false, sms = false, callLogs = false, calendar = false),
+            permissions = DataType.entries.associateWith { false },
+        )
+        assertFalse(none.hasSelection)
+        assertEquals(emptyList(), none.missingSelected)
+        assertTrue(BackupUiState().hasSelection)
+    }
+
+    @Test
     fun grantedCountOnlyCountsTruePermissions() {
         val state = BackupUiState(
             permissions = mapOf(

@@ -152,11 +152,11 @@ class BackupViewModelTest {
             granted.add(DataType.CONTACTS)
             history = listOf(HistoryEntry("id-1", "a.zenkitbak", 1L, 10L, BackupCounts(contacts = 1), null))
         }
-        val settings = BackupSettings(themeMode = ThemeMode.DARK, defaultSms = false)
+        val settings = BackupSettings(themeMode = ThemeMode.DARK, defaultContacts = false, defaultSms = false)
         val vm = viewModel(gateway, FakeSettingsStore(settings))
         val state = vm.state.value
         assertEquals(settings, state.settings)
-        assertEquals(BackupSelection(sms = false), state.selection)
+        assertEquals(BackupSelection(contacts = false, sms = false), state.selection)
         assertEquals(true, state.permissions[DataType.CONTACTS])
         assertEquals(false, state.permissions[DataType.SMS])
         assertEquals(1, state.grantedCount)
@@ -167,16 +167,19 @@ class BackupViewModelTest {
     }
 
     @Test
-    fun toggleTypeIgnoresContactsAndUpdatesOptionalTypes() {
+    fun toggleTypeUpdatesAllTypesIncludingContactsAndMissingList() {
         val vm = viewModel()
         vm.toggleType(DataType.CONTACTS, false)
-        assertTrue(vm.state.value.selection.isSelected(DataType.CONTACTS))
+        assertFalse(vm.state.value.selection.isSelected(DataType.CONTACTS))
         vm.toggleType(DataType.SMS, false)
         assertFalse(vm.state.value.selection.sms)
         vm.toggleType(DataType.CALENDAR, false)
         assertFalse(vm.state.value.selection.calendar)
-        // 联系人始终必选且未授权，因此未授权清单为联系人与通话记录
-        assertEquals(listOf(DataType.CONTACTS, DataType.CALL_LOGS), vm.state.value.missingSelected)
+        // 联系人取消勾选后未授权清单不再包含通讯录
+        assertEquals(listOf(DataType.CALL_LOGS), vm.state.value.missingSelected)
+        vm.toggleType(DataType.CALL_LOGS, false)
+        assertFalse(vm.state.value.hasSelection)
+        assertEquals(emptyList(), vm.state.value.missingSelected)
     }
 
     @Test
@@ -191,16 +194,29 @@ class BackupViewModelTest {
         vm.setDefaultExport(DataType.SMS, false)
         vm.setDefaultExport(DataType.CONTACTS, false)
         assertFalse(store.settings.defaultSms)
+        assertFalse(store.settings.defaultContacts)
         assertTrue(store.settings.defaultCallLogs)
         assertTrue(store.settings.defaultCalendar)
         assertFalse(vm.state.value.selection.sms)
-        assertTrue(vm.state.value.selection.isSelected(DataType.CONTACTS))
-        assertEquals(savesAfterTheme + 1, store.saveCount)
+        assertFalse(vm.state.value.selection.isSelected(DataType.CONTACTS))
+        assertEquals(savesAfterTheme + 2, store.saveCount)
 
         vm.setDynamicColor(true)
         assertTrue(store.settings.dynamicColor)
         assertTrue(vm.state.value.settings.dynamicColor)
-        assertEquals(savesAfterTheme + 2, store.saveCount)
+        assertEquals(savesAfterTheme + 3, store.saveCount)
+    }
+
+    @Test
+    fun startExportBlockedWithoutSelection() {
+        val gateway = FakeGateway().apply { granted.addAll(DataType.entries) }
+        val vm = viewModel(gateway)
+        for (type in DataType.entries) vm.toggleType(type, false)
+        assertFalse(vm.state.value.hasSelection)
+        assertFalse(vm.startExport())
+        assertTrue(gateway.exportCalls.isEmpty())
+        assertFalse(vm.state.value.exporting)
+        assertEquals("请至少选择一项要备份的数据", vm.state.value.message?.text)
     }
 
     @Test
@@ -700,6 +716,7 @@ class BackupViewModelTest {
             restoreResult = summary
         }
         val first = viewModel(gateway = gateway, savedState = handle)
+        first.toggleType(DataType.CONTACTS, false)
         first.toggleType(DataType.SMS, false)
         first.onResume()
         first.inspectBackup("content://demo")
@@ -718,7 +735,7 @@ class BackupViewModelTest {
         assertFalse(state.inspecting)
         assertEquals(preview, state.importPreview)
         assertNull(state.importError)
-        assertEquals(BackupSelection(sms = false), state.selection)
+        assertEquals(BackupSelection(contacts = false, sms = false), state.selection)
         assertEquals(RestoreStrategy.OVERWRITE_EXISTING, state.restoreStrategy)
         assertEquals(summary, state.restoreSummary)
     }
@@ -861,6 +878,7 @@ class BackupViewModelTest {
         val handle = SavedStateHandle(
             mapOf(
                 "restore_strategy" to "UNKNOWN",
+                "selection_contacts" to false,
                 "selection_sms" to false,
                 "inspected_backup_id" to null,
                 "restore_summary_present" to true,
@@ -872,7 +890,7 @@ class BackupViewModelTest {
         val settings = BackupSettings(defaultSms = true, defaultCallLogs = false, defaultCalendar = true)
         val vm = viewModel(gateway = gateway, settingsStore = FakeSettingsStore(settings), savedState = handle)
         val state = vm.state.value
-        assertEquals(BackupSelection(sms = false, callLogs = false, calendar = true), state.selection)
+        assertEquals(BackupSelection(contacts = false, sms = false, callLogs = false, calendar = true), state.selection)
         assertEquals(RestoreStrategy.SKIP_EXISTING, state.restoreStrategy)
         assertNull(state.restoreSummary)
         assertTrue(gateway.inspectCalls.isEmpty())

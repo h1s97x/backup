@@ -33,6 +33,9 @@ data class BackupUiState(
     val restoreStrategy: RestoreStrategy = RestoreStrategy.SKIP_EXISTING,
     val message: UiMessage? = null,
 ) {
+    val hasSelection: Boolean
+        get() = selection.hasAny
+
     val missingSelected: List<DataType>
         get() = DataType.entries.filter { selection.isSelected(it) && permissions[it] != true }
 

@@ -30,7 +30,6 @@ import com.zenkit.backup.domain.DataType
 import com.zenkit.backup.domain.ThemeMode
 import com.zenkit.backup.ui.BackupUiState
 import com.zenkit.backup.ui.components.BackupCard
-import com.zenkit.backup.ui.components.BadgeChip
 import com.zenkit.backup.ui.components.ChevronRightGlyph
 import com.zenkit.backup.ui.components.InfoRow
 import com.zenkit.backup.ui.components.LockGlyph
@@ -135,32 +134,12 @@ fun SettingsScreen(
         ) {
             SectionLabel("默认备份项")
             BackupCard(contentPadding = 0.dp) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "联系人",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colors.onSurface,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            BadgeChip("必选", colors.primaryContainer, colors.onPrimaryContainer)
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "始终包含在备份中（vCard 3.0）",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.mutedText,
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    LockGlyph(modifier = Modifier.size(18.dp), tint = palette.mutedText)
-                }
+                ToggleRow(
+                    title = "默认备份联系人",
+                    subtitle = "新建备份时默认勾选联系人（vCard 3.0，需通讯录读写权限）",
+                    checked = settings.defaultContacts,
+                    onCheckedChange = { onDefaultExportChange(DataType.CONTACTS, it) },
+                )
                 HorizontalDivider(color = palette.divider, thickness = 1.dp)
                 ToggleRow(
                     title = "默认备份短信",
