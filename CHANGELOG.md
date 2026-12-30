@@ -21,13 +21,20 @@
 - 健壮性修复：恢复联系人进行中时拦截导入校验与清除选择并提示，避免清掉当前进度与结果；导入校验与历史刷新增加请求代次，连续选择多个文件或并发刷新时只采纳最后一次请求的结果，较早的慢请求不会覆盖新状态；「另存到其他位置」在历史缓存未刷新时主动重新拉取定位刚导出的文件，找不到或异常时给出明确提示；取消恢复提示的未处理条数做不小于 0 的保护。
 - 测试覆盖补强：新增 `BackupFilesTest`、`AndroidBackupGatewayEdgeTest`、`BackupModelsTest` 与 `BackupUiStateTest`，扩充 vCard、归档格式、联系人去重、JSON、设置编解码与界面度量用例，纯逻辑层单测由 79 项增至 165 项。
 - 进程重建状态恢复：ViewModel 接入 `SavedStateHandle`，持久化备份勾选项、恢复策略、已校验备份 id 与最近一次恢复汇总（含失败明细）；进程被回收后重建自动恢复选择、策略并在重新校验后还原预览与汇总，文件被删除或校验失败、清除选择、重新选择文件与恢复开始时同步清理持久化状态。
-- 验收文档：新增 [docs/device-verification-steps.md](docs/device-verification-steps.md)，按导出、导入恢复、界面适配与工程自动化整理仍需真机 / 模拟器确认的验收步骤。
+- 任务化备份与续传：备份改为任务模型（`BackupTask` / `TaskStage`，阶段含读取联系人、短信、通话记录、日历、打包与保存），网关按阶段上报进度、条目数与状态并支持取消；新增导出检查点（`ExportCheckpoint` / `FileExportCheckpointStore`），取消或中断后保留已完成类别与 `resume-*` 续传暂存文件，再次以相同勾选项导出时先校验再复用（不再重复读取设备数据），勾选项变化时自动清理旧检查点与暂存文件；首页可主动放弃续传。
+- 备份校验信息：新增 `BackupVerification`（条目清单、条目数、大小、SHA-256 与整包校验值），导出完成卡片与导入预览均可展示校验清单，并支持恢复前重新校验。
+- 恢复预演：新增 `RestorePlanner` / `RestorePlan` / `RestorePlanItem`，恢复前只读预演将新增 / 覆盖 / 冲突 / 跳过的条目、变更字段与受影响的账户与应用；包含覆盖或冲突时需二次确认后才写入，预演失败时禁止恢复并给出原因。
+- 任务化恢复、失败项重试与回滚：新增 `RestoreJournal`（逐条状态）、`RestoreUndoLog`（新增联系人与被覆盖字段的撤销记录）、`RestoreTaskState` 与 `PreferencesRestoreTaskStore` 持久化；恢复失败或取消后可只重试失败项（已完成部分不重做、不丢进度），可回滚本次恢复（删除新增联系人、还原被覆盖字段、删除新增的号码 / 邮箱 / 地址行），删除与覆盖类操作均需二次确认；未完成的恢复任务在重新打开应用时提示并可回滚。
+- 界面：首页新增备份任务阶段进度、取消备份、未完成备份续传卡片与校验清单；导入页新增预演结果卡片、二次确认对话框、恢复任务阶段进度、失败项重试、回滚与回滚结果、上次恢复任务卡片与恢复前重新校验入口。
+- 验收文档：新增 [docs/device-verification-steps.md](docs/device-verification-steps.md)，按导出、导入恢复、界面适配与工程自动化整理仍需真机 / 模拟器确认的验收步骤；本轮补充任务续传、校验信息、恢复预演、失败重试与回滚的验收步骤，并把「CI 运行单元测试」条目更新为核对流水线实跑结果。
 
 ### 验证
 - 本轮已完成验证：JVM 单元测试 212 项全部通过（`AndroidBackupGatewayTest` 13、`AndroidBackupGatewayEdgeTest` 9、`BackupSettingsCodecTest` 7、`BackupCryptoTest` 13、`BackupFilesTest` 9、`BackupFormatEncryptionTest` 7、`BackupFormatStreamingTest` 5、`BackupFormatTest` 32、`BackupModelsTest` 10、`ContactDedupeTest` 18、`ContactFieldMergerTest` 9、`MiniJsonTest` 14、`VCardCodecTest` 19、`BackupUiStateTest` 6、`BackupViewModelTest` 35、`UiMetricsTest` 6），`:app:testDebugUnitTest`、`:app:assembleDebug` 与 `:app:ktlintCheck` 均成功。加密用例覆盖密码校验、流式加解密往返（含大载荷与逐字节读取）、随机盐 / nonce、错误密码 / 缺失密码区分、密文 / 标签篡改与截断检测、畸形头部拒绝、旧明文 ZIP 兼容、选中子集加密归档与网关 / ViewModel 密码提示和状态恢复；其余边界用例覆盖联系人字段级合并（覆盖 / 保留 / 去重 / 新增计划）、流式 ZIP 写入与校验一致性 / 临时文件清理 / 超旧 64 MB 与 16 MB 限制 / 损坏与非法路径检测、文件名规范化与格式化、vCard 折行 / 转义 / 分组与去重、JSON 转义 / 深度 / 重复键、归档清单与校验和篡改及损坏提示、网关权限 / 失败映射与恢复异常路径、设置编解码兼容与字体缩放取整、进程重建后的状态恢复与清理、数据模型映射与界面派生状态。
 - 加密备份解锁 / 错误密码 / 篡改提示、备份内容勾选与子集导入等交互仅经 JVM 单元测试验证，未做上机 / 模拟器实测。
 - 上一轮的目录 / 文件名去前缀与历史重命名 / 删除改动已补跑验证：2 项大小写后缀用例失败系测试字面量把 `.zenkitbak` 误写为 `.zenkibak`，修正测试后 61 项通过并单独提交修复。
 - 界面改版、动态取色、SAF 另存、进程重建恢复等新改动未做上机 / 模拟器实测，验收步骤已整理在 [docs/device-verification-steps.md](docs/device-verification-steps.md)，上机结果回填 [docs/emulator-verification.md](docs/emulator-verification.md)；上一轮 MVP 实测见 [docs/emulator-verification.md](docs/emulator-verification.md)。
+- 本轮（任务化备份、恢复预演与回滚）验证：JVM 单元测试 368 项全部通过，其中本轮新增 12 个测试类共 156 项（`BackupTaskTest` 13、`ExportCheckpointTest` 15、`ExportCheckpointStoreTest` 8、`BackupFormatPreparedEntryTest` 11、`BackupVerificationTest` 9、`RestorePlanTest` 19、`RestoreJournalTest` 15、`RestoreUndoLogTest` 10、`RestoreTaskCodecTest` 8、`AndroidBackupGatewayTaskTest` 21、`PreferencesRestoreTaskStoreTest` 6、`BackupViewModelTaskTest` 21），`:app:testDebugUnitTest`、`:app:assembleDebug` 与 `:app:ktlintCheck` 均成功。
+- 任务续传、校验清单展示、恢复预演、失败项重试、回滚与全部新增界面流程仅经 JVM 单元测试验证，未做上机 / 模拟器实测（按约定本轮不开模拟器、不建 AVD），验收步骤已补充到 [docs/device-verification-steps.md](docs/device-verification-steps.md)。
 
 ### 计划
 - 详情见 [TODO.md](TODO.md)。
