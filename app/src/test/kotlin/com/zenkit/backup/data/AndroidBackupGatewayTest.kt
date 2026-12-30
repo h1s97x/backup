@@ -1,6 +1,7 @@
 package com.zenkit.backup.data
 
 import com.zenkit.backup.domain.BackupCounts
+import com.zenkit.backup.domain.BackupCrypto
 import com.zenkit.backup.domain.BackupFiles
 import com.zenkit.backup.domain.BackupFormat
 import com.zenkit.backup.domain.BackupPayload
@@ -320,6 +321,80 @@ class AndroidBackupGatewayTest {
         assertTrue(store.files.isEmpty())
         assertTrue(!gateway.deleteBackup(id))
         assertTrue(gateway.listHistory().isEmpty())
+    }
+
+    @Test
+    fun exportWithPasswordWritesEncryptedArchiveAndHidesHistoryManifest() = runBlocking {
+        val store = FakeFileStore()
+        val gateway = gateway(store = store)
+        val result = gateway.export(BackupSelection(), password = "backup-pass") {}
+        assertTrue(result is ExportResult.Success, result.toString())
+        val info = (result as ExportResult.Success).info
+        assertTrue(info.encrypted)
+        assertEquals(BackupCounts(2, 1, 1, 1), info.counts)
+        val stored = store.files.values.single()
+        assertEquals(info.fileName, stored.first)
+        assertEquals(stored.second.size.toLong(), info.sizeBytes)
+        assertEquals(64, info.checksum.length)
+        val text = stored.second.toString(Charsets.ISO_8859_1)
+        assertEquals(true, text.startsWith("${BackupCrypto.MAGIC}\n"))
+
+        // 加密后无法直接读取清单，历史记录回退到文件元数据而不是报错
+        val history = gateway.listHistory()
+        assertEquals(1, history.size)
+        assertEquals(info.fileName, history.single().fileName)
+        assertEquals(null, history.single().counts)
+        assertEquals(null, history.single().checksum)
+    }
+
+    @Test
+    fun exportWithInvalidPasswordFailsBeforeReadingOrWriting() = runBlocking {
+        val store = FakeFileStore()
+        val source = object : FakeSource() {
+            var touched = false
+            override fun readContacts(): List<ContactRecord> {
+                touched = true
+                return super.readContacts()
+            }
+        }
+        val gateway = gateway(source = source, store = store)
+        val blank = gateway.export(BackupSelection(), password = "") {}
+        assertTrue(blank is ExportResult.Failure)
+        assertEquals("密码不能为空", (blank as ExportResult.Failure).message)
+        val short = gateway.export(BackupSelection(), password = "abc") {}
+        assertTrue(short is ExportResult.Failure)
+        assertEquals("密码至少 4 位", (short as ExportResult.Failure).message)
+        assertFalse(source.touched)
+        assertTrue(store.files.isEmpty())
+    }
+
+    @Test
+    fun inspectForwardsPasswordAndDistinguishesEncryptedFromLegacyBackups() = runBlocking {
+        val store = FakeFileStore()
+        val gateway = gateway(store = store)
+        val plainInfo = (gateway.export(BackupSelection()) {} as ExportResult.Success).info
+        val plainId = store.files.keys.first()
+        assertFalse(plainInfo.encrypted)
+
+        val encryptedInfo = (gateway.export(BackupSelection(), password = "backup-pass") {} as ExportResult.Success).info
+        val encryptedId = store.files.keys.last()
+        assertTrue(encryptedInfo.encrypted)
+
+        val needsPassword = gateway.inspect(encryptedId)
+        assertEquals(InspectResult.NeedsPassword, needsPassword)
+        val wrong = gateway.inspect(encryptedId, "wrong-pass")
+        assertEquals(InspectResult.Failure(BackupCrypto.MESSAGE_WRONG_PASSWORD), wrong)
+        val unlocked = gateway.inspect(encryptedId, "backup-pass")
+        assertTrue(unlocked is InspectResult.Success, unlocked.toString())
+        assertEquals(true, (unlocked as InspectResult.Success).preview.encrypted)
+        assertEquals("测试甲", unlocked.preview.payload.contacts.first().displayName)
+        assertEquals(BackupCounts(2, 1, 1, 1), unlocked.preview.counts)
+
+        // 旧版未加密备份无论是否携带密码都按明文读取，不误报密码错误
+        val legacy = gateway.inspect(plainId, "any-pass")
+        assertTrue(legacy is InspectResult.Success, legacy.toString())
+        assertEquals(false, (legacy as InspectResult.Success).preview.encrypted)
+        assertEquals(BackupCounts(2, 1, 1, 1), legacy.preview.counts)
     }
 
     @Test

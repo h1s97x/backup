@@ -1,6 +1,7 @@
 package com.zenkit.backup.data
 
 import com.zenkit.backup.domain.BackupArchiveBuildRequest
+import com.zenkit.backup.domain.BackupCrypto
 import com.zenkit.backup.domain.BackupFiles
 import com.zenkit.backup.domain.BackupFormat
 import com.zenkit.backup.domain.BackupGateway
@@ -42,11 +43,16 @@ class AndroidBackupGateway(
 
     override suspend fun export(
         selection: BackupSelection,
+        password: String?,
         onProgress: (ExportStage) -> Unit,
     ): ExportResult = withContext(Dispatchers.IO) {
         try {
             if (!selection.hasAny) {
                 return@withContext ExportResult.Failure("请至少选择一项要备份的数据")
+            }
+            if (password != null) {
+                val error = BackupCrypto.validatePassword(password)
+                if (error != null) return@withContext ExportResult.Failure(error)
             }
             for (type in DataType.entries) {
                 if (selection.isSelected(type) && !isPermissionGranted(type)) {
@@ -95,7 +101,7 @@ class AndroidBackupGateway(
             val fileName = BackupFiles.generateFileName(createdAt)
             var written: WrittenArchive? = null
             fileStore.writeBackup(fileName) { out ->
-                written = BackupFormat.writeArchive(request, out, spoolDir)
+                written = BackupFormat.writeArchive(request, out, spoolDir, password)
             }
             val archive = written ?: throw IOException("备份写入未完成")
             ExportResult.Success(
@@ -106,6 +112,7 @@ class AndroidBackupGateway(
                     counts = archive.manifest.counts,
                     createdAt = createdAt,
                     location = fileStore.locationLabel,
+                    encrypted = password != null,
                 ),
             )
         } catch (_: SecurityException) {
@@ -139,16 +146,17 @@ class AndroidBackupGateway(
         }.sortedByDescending { it.createdAt }
     }
 
-    override suspend fun inspect(id: String): InspectResult = withContext(Dispatchers.IO) {
+    override suspend fun inspect(id: String, password: String?): InspectResult = withContext(Dispatchers.IO) {
         try {
             val fileName = fileStore.resolveFileName(id)
             val opened = fileStore.openBackup(id) ?: throw FileNotFoundException("无法读取备份文件")
             val outcome = opened.stream.use { stream ->
-                BackupFormat.inspect(stream, opened.sizeBytes, fileName, spoolDir)
+                BackupFormat.inspect(stream, opened.sizeBytes, fileName, spoolDir, password)
             }
             when (outcome) {
                 is InspectOutcome.Success -> InspectResult.Success(outcome.preview)
                 is InspectOutcome.Failure -> InspectResult.Failure(outcome.message)
+                InspectOutcome.NeedsPassword -> InspectResult.NeedsPassword
             }
         } catch (_: SecurityException) {
             InspectResult.Failure("没有读取该文件的权限，请重新选择备份文件")
