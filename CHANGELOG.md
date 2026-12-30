@@ -9,6 +9,7 @@
 - 首页、导入、历史、设置与权限引导页补齐骨架屏加载态（导入校验、历史读取）、流光进度条、数字滚动统计与恢复结果三联统计；固定高度按钮与分段控件随系统字体缩放适度增高（上限 1.5 倍）。
 - 联系人恢复新增去重：按规范化姓名与号码判断，本机已存在及本批次已恢复的联系人默认跳过而不重复写入（号码重合即视为同一联系人；姓名仅在至少一侧无号码时参与比较）；`RestoreSummary` 新增 `skipped`，恢复提示与导入结果卡片展示新增 / 跳过 / 失败三项统计。
 - 联系人覆盖恢复改为字段级合并：新增纯 Kotlin 的 `ContactFieldMerger` 与 `ContactFieldMergerTest`，覆盖更新时读取本机首个 RawContact 的字段快照，只更新变化的姓名 / 单位 / 备注并追加去重后的号码 / 邮箱 / 地址，备份空白字段保留本机原值，不再删除整个 RawContact 的管理字段，头像、分组等未管理字段与其它账户 RawContact 保持不变。
+- 大备份改为流式 ZIP：保持 `.zenkitbak` v1 单文件格式兼容（不做分卷），导出时各载荷条目流式写入临时文件并同步计算大小与 SHA-256，再流式打包到目标输出（新增 `BackupFormat.writeArchive` / `WrittenArchive`，`VCardCodec.write` 支持逐条追加），MediaStore 与旧版目录均直接写输出流并在失败时清理半成品；解除 64 MB 整文件与 16 MB 单条目上限，改为防压缩炸弹安全上限（单条目 1 GB、单次导入解压总量 4 GB、校验清单 4 MB）。导入校验（`BackupFormat.inspect(InputStream, …)`）逐条目流式解压到临时目录并校验，结束后清理临时文件，不再把整块归档读入内存；另存到其他位置改为 64 KB 缓冲流式复制。新增 `BackupFormatStreamingTest`（5 项）覆盖流式写入一致性、临时文件清理、超过旧 64 MB / 16 MB 限制及损坏 / 非法路径检测，移除旧的超限失败用例；设置页空间上限说明同步更新。单个数据条目校验通过后解码为内存列表仍按该条目明文大小占用内存，大备份实际表现待真机验证。
 - 导入恢复增强：预览卡片新增联系人明细列表（最多展示 5 条姓名 / 号码 / 邮箱 / 单位，其余提示一并处理）；新增「跳过已存在 / 覆盖已存在」恢复策略，覆盖时对本机首个 RawContact 按字段合并写入并保留头像、分组与其它 RawContact 等本机字段，备份内重复条目仍跳过，`RestoreSummary` 新增 `updated` 与 `cancelled`；恢复过程实时展示进度条与已处理 / 总数并支持「取消恢复」，取消后未处理条目不记为失败，结果卡片区分完成、部分完成、全部跳过与已取消。
 - 完整性校验增强：`checksums.sha256` 与 `manifest.json` 独立交叉校验，校验清单路径必须恰好等于 `manifest.json` 与清单声明的数据文件（拒绝缺行、多行与未声明条目），增加 `manifest.json` 自身哈希校验，清单与校验值、实际内容三者必须一致；补充 formatVersion 0 / 2、CRLF、大写十六进制、二进制标记 `*`、格式错误 / 重复行、声明文件缺失等兼容与异常用例。
 - 设置新增「动态取色（Material You）」可选开关（默认关闭，Android 12 以下禁用并提示，开启后主视觉渐变与光晕跟随系统主色）；备份完成卡片新增「另存到其他位置 / SD 卡」，通过系统文件选择器选择目标位置并复制归档内容。
@@ -21,7 +22,7 @@
 - 验收文档：新增 [docs/device-verification-steps.md](docs/device-verification-steps.md)，按导出、导入恢复、界面适配与工程自动化整理仍需真机 / 模拟器确认的验收步骤。
 
 ### 验证
-- 本轮已完成验证：JVM 单元测试 174 项全部通过（`AndroidBackupGatewayTest` 10、`AndroidBackupGatewayEdgeTest` 8、`BackupSettingsCodecTest` 7、`BackupFilesTest` 9、`BackupFormatTest` 31、`BackupModelsTest` 10、`ContactDedupeTest` 18、`ContactFieldMergerTest` 9、`MiniJsonTest` 14、`VCardCodecTest` 19、`BackupUiStateTest` 5、`BackupViewModelTest` 28、`UiMetricsTest` 6），`:app:testDebugUnitTest`、`:app:assembleDebug` 与 `:app:ktlintCheck` 均成功。边界用例覆盖联系人字段级合并（覆盖 / 保留 / 去重 / 新增计划）、文件名规范化与格式化、vCard 折行 / 转义 / 分组与去重、JSON 转义 / 深度 / 重复键、归档清单与校验和篡改及损坏提示、网关权限 / 失败映射与恢复异常路径、设置编解码兼容与字体缩放取整、进程重建后的状态恢复与清理、数据模型映射与界面派生状态。
+- 本轮已完成验证：JVM 单元测试 179 项全部通过（`AndroidBackupGatewayTest` 10、`AndroidBackupGatewayEdgeTest` 8、`BackupSettingsCodecTest` 7、`BackupFilesTest` 9、`BackupFormatStreamingTest` 5、`BackupFormatTest` 31、`BackupModelsTest` 10、`ContactDedupeTest` 18、`ContactFieldMergerTest` 9、`MiniJsonTest` 14、`VCardCodecTest` 19、`BackupUiStateTest` 5、`BackupViewModelTest` 28、`UiMetricsTest` 6），`:app:testDebugUnitTest`、`:app:assembleDebug` 与 `:app:ktlintCheck` 均成功。边界用例覆盖联系人字段级合并（覆盖 / 保留 / 去重 / 新增计划）、流式 ZIP 写入与校验一致性 / 临时文件清理 / 超旧 64 MB 与 16 MB 限制 / 损坏与非法路径检测、文件名规范化与格式化、vCard 折行 / 转义 / 分组与去重、JSON 转义 / 深度 / 重复键、归档清单与校验和篡改及损坏提示、网关权限 / 失败映射与恢复异常路径、设置编解码兼容与字体缩放取整、进程重建后的状态恢复与清理、数据模型映射与界面派生状态。
 - 上一轮的目录 / 文件名去前缀与历史重命名 / 删除改动已补跑验证：2 项大小写后缀用例失败系测试字面量把 `.zenkitbak` 误写为 `.zenkibak`，修正测试后 61 项通过并单独提交修复。
 - 界面改版、动态取色、SAF 另存、进程重建恢复等新改动未做上机 / 模拟器实测，验收步骤已整理在 [docs/device-verification-steps.md](docs/device-verification-steps.md)，上机结果回填 [docs/emulator-verification.md](docs/emulator-verification.md)；上一轮 MVP 实测见 [docs/emulator-verification.md](docs/emulator-verification.md)。
 

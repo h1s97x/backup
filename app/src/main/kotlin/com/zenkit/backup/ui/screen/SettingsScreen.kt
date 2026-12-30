@@ -252,7 +252,7 @@ fun SettingsScreen(
                     )
                     InfoRow(
                         label = "空间上限",
-                        value = "单个备份文件最大 64 MB",
+                        value = "流式 ZIP 写入，不设 64 MB 整文件上限（单条目解压上限 1 GB）",
                     )
                 }
             }
