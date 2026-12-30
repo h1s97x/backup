@@ -8,7 +8,8 @@
 - 界面按 ZenKit v2（ColorOS 风格）标准升级：补全语义色与分层容器色板（浅色 / 深色）、卡片 24dp / 行 20dp / 标签 12dp / 胶囊 999dp 圆角、系统栏透明与冷启动窗口底色（`values` / `values-night` 资源）；统一按压回弹弹簧、触感反馈与点击热区（`tappable`），列表与卡片错峰入场（`staggeredAppear`），标签切换按方向滑动淡入，导入 / 历史 / 权限页内容切换统一淡入放大过渡，底部导航改为悬浮圆角胶囊。
 - 首页、导入、历史、设置与权限引导页补齐骨架屏加载态（导入校验、历史读取）、流光进度条、数字滚动统计与恢复结果三联统计；固定高度按钮与分段控件随系统字体缩放适度增高（上限 1.5 倍）。
 - 联系人恢复新增去重：按规范化姓名与号码判断，本机已存在及本批次已恢复的联系人默认跳过而不重复写入（号码重合即视为同一联系人；姓名仅在至少一侧无号码时参与比较）；`RestoreSummary` 新增 `skipped`，恢复提示与导入结果卡片展示新增 / 跳过 / 失败三项统计。
-- 导入恢复增强：预览卡片新增联系人明细列表（最多展示 5 条姓名 / 号码 / 邮箱 / 单位，其余提示一并处理）；新增「跳过已存在 / 覆盖已存在」恢复策略，覆盖时仅替换本机首个 RawContact 的姓名、号码、邮箱、单位、地址与备注并保留头像等本机字段，备份内重复条目仍跳过，`RestoreSummary` 新增 `updated` 与 `cancelled`；恢复过程实时展示进度条与已处理 / 总数并支持「取消恢复」，取消后未处理条目不记为失败，结果卡片区分完成、部分完成、全部跳过与已取消。
+- 联系人覆盖恢复改为字段级合并：新增纯 Kotlin 的 `ContactFieldMerger` 与 `ContactFieldMergerTest`，覆盖更新时读取本机首个 RawContact 的字段快照，只更新变化的姓名 / 单位 / 备注并追加去重后的号码 / 邮箱 / 地址，备份空白字段保留本机原值，不再删除整个 RawContact 的管理字段，头像、分组等未管理字段与其它账户 RawContact 保持不变。
+- 导入恢复增强：预览卡片新增联系人明细列表（最多展示 5 条姓名 / 号码 / 邮箱 / 单位，其余提示一并处理）；新增「跳过已存在 / 覆盖已存在」恢复策略，覆盖时对本机首个 RawContact 按字段合并写入并保留头像、分组与其它 RawContact 等本机字段，备份内重复条目仍跳过，`RestoreSummary` 新增 `updated` 与 `cancelled`；恢复过程实时展示进度条与已处理 / 总数并支持「取消恢复」，取消后未处理条目不记为失败，结果卡片区分完成、部分完成、全部跳过与已取消。
 - 完整性校验增强：`checksums.sha256` 与 `manifest.json` 独立交叉校验，校验清单路径必须恰好等于 `manifest.json` 与清单声明的数据文件（拒绝缺行、多行与未声明条目），增加 `manifest.json` 自身哈希校验，清单与校验值、实际内容三者必须一致；补充 formatVersion 0 / 2、CRLF、大写十六进制、二进制标记 `*`、格式错误 / 重复行、声明文件缺失等兼容与异常用例。
 - 设置新增「动态取色（Material You）」可选开关（默认关闭，Android 12 以下禁用并提示，开启后主视觉渐变与光晕跟随系统主色）；备份完成卡片新增「另存到其他位置 / SD 卡」，通过系统文件选择器选择目标位置并复制归档内容。
 - 备份历史支持重命名与删除：历史卡片新增「重命名」「删除」操作与二次确认对话框；重命名自动清洗非法字符并补全 `.zenkitbak` 后缀，重名或无效输入给出明确提示；删除仅移除本机备份文件，不影响系统里的原始数据；MediaStore 与旧版目录文件均支持。
@@ -20,7 +21,7 @@
 - 验收文档：新增 [docs/device-verification-steps.md](docs/device-verification-steps.md)，按导出、导入恢复、界面适配与工程自动化整理仍需真机 / 模拟器确认的验收步骤。
 
 ### 验证
-- 本轮已完成验证：JVM 单元测试 165 项全部通过（`AndroidBackupGatewayTest` 10、`AndroidBackupGatewayEdgeTest` 8、`BackupSettingsCodecTest` 7、`BackupFilesTest` 9、`BackupFormatTest` 31、`BackupModelsTest` 10、`ContactDedupeTest` 18、`MiniJsonTest` 14、`VCardCodecTest` 19、`BackupUiStateTest` 5、`BackupViewModelTest` 28、`UiMetricsTest` 6），`:app:testDebugUnitTest` 与 `:app:assembleDebug` 均成功。边界用例覆盖文件名规范化与格式化、vCard 折行 / 转义 / 分组与去重、JSON 转义 / 深度 / 重复键、归档清单与校验和篡改及损坏提示、网关权限 / 失败映射与恢复异常路径、设置编解码兼容与字体缩放取整、进程重建后的状态恢复与清理、数据模型映射与界面派生状态。
+- 本轮已完成验证：JVM 单元测试 174 项全部通过（`AndroidBackupGatewayTest` 10、`AndroidBackupGatewayEdgeTest` 8、`BackupSettingsCodecTest` 7、`BackupFilesTest` 9、`BackupFormatTest` 31、`BackupModelsTest` 10、`ContactDedupeTest` 18、`ContactFieldMergerTest` 9、`MiniJsonTest` 14、`VCardCodecTest` 19、`BackupUiStateTest` 5、`BackupViewModelTest` 28、`UiMetricsTest` 6），`:app:testDebugUnitTest`、`:app:assembleDebug` 与 `:app:ktlintCheck` 均成功。边界用例覆盖联系人字段级合并（覆盖 / 保留 / 去重 / 新增计划）、文件名规范化与格式化、vCard 折行 / 转义 / 分组与去重、JSON 转义 / 深度 / 重复键、归档清单与校验和篡改及损坏提示、网关权限 / 失败映射与恢复异常路径、设置编解码兼容与字体缩放取整、进程重建后的状态恢复与清理、数据模型映射与界面派生状态。
 - 上一轮的目录 / 文件名去前缀与历史重命名 / 删除改动已补跑验证：2 项大小写后缀用例失败系测试字面量把 `.zenkitbak` 误写为 `.zenkibak`，修正测试后 61 项通过并单独提交修复。
 - 界面改版、动态取色、SAF 另存、进程重建恢复等新改动未做上机 / 模拟器实测，验收步骤已整理在 [docs/device-verification-steps.md](docs/device-verification-steps.md)，上机结果回填 [docs/emulator-verification.md](docs/emulator-verification.md)；上一轮 MVP 实测见 [docs/emulator-verification.md](docs/emulator-verification.md)。
 
