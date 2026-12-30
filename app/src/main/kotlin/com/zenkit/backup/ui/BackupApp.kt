@@ -257,22 +257,29 @@ private fun BackupContent(
                                             ?: "Backup.zenkitbak"
                                         createDocumentLauncher.launch(name)
                                     },
+                                    onCancelExport = viewModel::cancelExport,
+                                    onDiscardPendingExport = viewModel::discardExportTask,
                                 )
 
                                 MainTab.IMPORT -> ImportScreen(
                                     state = state,
                                     onPickFile = { openDocumentLauncher.launch(arrayOf("*/*")) },
                                     onPickLocal = { id -> viewModel.inspectBackup(id) },
-                                    onRestore = {
-                                        if (!viewModel.restoreContacts() && !state.contactsReady) {
-                                            showPermissions = true
-                                        }
-                                    },
                                     onOpenPermissions = { showPermissions = true },
                                     onClear = viewModel::clearImport,
                                     onStrategyChange = viewModel::setRestoreStrategy,
                                     onCancelRestore = viewModel::cancelRestore,
                                     onSubmitPassword = viewModel::submitImportPassword,
+                                    onPrepareRestore = {
+                                        if (!viewModel.prepareRestore() && !state.contactsReady) {
+                                            showPermissions = true
+                                        }
+                                    },
+                                    onConfirmRestore = { viewModel.confirmRestorePlan() },
+                                    onRetryFailed = { viewModel.retryFailedRestore() },
+                                    onRollback = { viewModel.rollbackRestore() },
+                                    onCancelRollback = viewModel::cancelRollback,
+                                    onReverify = { viewModel.reverifyBackup() },
                                 )
 
                                 MainTab.HISTORY -> HistoryScreen(

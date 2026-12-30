@@ -17,8 +17,10 @@ import com.zenkit.backup.domain.ExportResult
 import com.zenkit.backup.domain.HistoryEntry
 import com.zenkit.backup.domain.InspectResult
 import com.zenkit.backup.domain.RestoreOptions
+import com.zenkit.backup.domain.RestorePlan
 import com.zenkit.backup.domain.RestoreStrategy
 import com.zenkit.backup.domain.RestoreSummary
+import com.zenkit.backup.domain.RollbackSummary
 import com.zenkit.backup.domain.SettingsStore
 import com.zenkit.backup.domain.ThemeMode
 import com.zenkit.backup.domain.UiMessage
@@ -42,14 +44,22 @@ class BackupViewModel(
 
     @Volatile
     private var cancelRestoreRequested = false
+
+    @Volatile
+    private var cancelExportRequested = false
+
+    @Volatile
+    private var cancelRollbackRequested = false
     private val historyRequestId = AtomicLong(0)
     private val inspectRequestId = AtomicLong(0)
+    private val planRequestId = AtomicLong(0)
 
     private val _state = MutableStateFlow(initialState())
     val state: StateFlow<BackupUiState> = _state.asStateFlow()
 
     init {
         refreshHistory()
+        refreshPendingTasks()
         restoreInspectedBackup()
     }
 
@@ -137,6 +147,23 @@ class BackupViewModel(
         refreshPermissions()
     }
 
+    /** 读取可续传的导出检查点与上次恢复任务的持久化状态（启动时与每次任务结束后调用）。 */
+    fun refreshPendingTasks() {
+        workScope.launch {
+            val pendingExport = try {
+                gateway.pendingExportTask()
+            } catch (_: Exception) {
+                null
+            }
+            val pendingRestore = try {
+                gateway.pendingRestoreTask()
+            } catch (_: Exception) {
+                null
+            }
+            _state.update { it.copy(pendingExport = pendingExport, pendingRestore = pendingRestore) }
+        }
+    }
+
     fun toggleType(type: DataType, enabled: Boolean) {
         val updated = _state.value.selection.with(type, enabled)
         persistSelection(updated)
@@ -175,7 +202,11 @@ class BackupViewModel(
         }
     }
 
-    /** 返回 true 表示已开始导出；权限未齐时只提示并返回 false（由界面引导到权限页）。 */
+    /**
+     * 返回 true 表示已开始导出；权限未齐时只提示并返回 false（由界面引导到权限页）。
+     * 导出走任务化通道：阶段进度实时上报，取消或失败后已完成的条目保留在检查点里，
+     * 下次导出时校验通过即复用（不再重新读取设备数据）。
+     */
     fun startExport(password: String? = null): Boolean {
         val snapshot = _state.value
         if (snapshot.exporting) return false
@@ -195,16 +226,37 @@ class BackupViewModel(
             postMessage("还有 ${missing.size} 项数据未授权（${missing.joinToString("、") { typeLabel(it) }}），请先在权限引导中完成授权")
             return false
         }
-        _state.update { it.copy(exporting = true, exportStage = null, exportResult = null) }
+        cancelExportRequested = false
+        _state.update {
+            it.copy(
+                exporting = true,
+                exportStage = null,
+                exportResult = null,
+                exportTask = null,
+                exportCancelRequested = false,
+            )
+        }
         workScope.launch {
             val result = try {
-                gateway.export(snapshot.selection, password) { stage ->
-                    _state.update { it.copy(exportStage = stage) }
-                }
+                gateway.exportTask(
+                    selection = snapshot.selection,
+                    password = password,
+                    onProgress = { stage -> _state.update { it.copy(exportStage = stage) } },
+                    onTaskUpdate = { task -> _state.update { it.copy(exportTask = task) } },
+                    isCancelled = { cancelExportRequested },
+                )
             } catch (e: Exception) {
                 ExportResult.Failure("备份失败：${e.message ?: "未知错误"}")
             }
-            _state.update { it.copy(exporting = false, exportStage = null, exportResult = result) }
+            cancelExportRequested = false
+            _state.update {
+                it.copy(
+                    exporting = false,
+                    exportStage = null,
+                    exportResult = result,
+                    exportCancelRequested = false,
+                )
+            }
             when (result) {
                 is ExportResult.Success -> {
                     val suffix = if (result.info.encrypted) "（已加密）" else ""
@@ -214,8 +266,34 @@ class BackupViewModel(
                 is ExportResult.Failure -> postMessage(result.message)
                 is ExportResult.Cancelled -> postMessage(result.message)
             }
+            refreshPendingTasks()
         }
         return true
+    }
+
+    /** 请求取消正在进行的备份：当前步骤结束后停止，已完成的条目保留在检查点里等待续传。 */
+    fun cancelExport() {
+        if (!_state.value.exporting || cancelExportRequested) return
+        cancelExportRequested = true
+        _state.update { it.copy(exportCancelRequested = true) }
+    }
+
+    /** 放弃未完成的导出检查点与续传暂存文件（不再续传）。 */
+    fun discardExportTask() {
+        if (_state.value.exporting) return
+        workScope.launch {
+            val ok = try {
+                gateway.discardExportTask()
+            } catch (_: Exception) {
+                false
+            }
+            if (ok) {
+                _state.update { it.copy(pendingExport = null) }
+                postMessage("已放弃未完成的备份任务，暂存文件已清理")
+            } else {
+                postMessage("当前没有可放弃的备份任务")
+            }
+        }
     }
 
     /** 刷新备份历史；并发多次刷新时只采纳最后一次请求的结果，避免较早的慢请求覆盖新列表。 */
@@ -290,6 +368,22 @@ class BackupViewModel(
         beginInspect(id, preserveSummary = false)
     }
 
+    /** 恢复前再次校验当前备份（保留恢复策略与上次汇总）；返回 false 表示未发起校验。 */
+    fun reverifyBackup(): Boolean {
+        val id = savedState.get<String>(KEY_INSPECTED_BACKUP_ID)
+        if (id.isNullOrBlank()) {
+            postMessage("请先选择要导入的备份文件")
+            return false
+        }
+        if (_state.value.restoring) {
+            postMessage(RESTORE_IN_PROGRESS_MESSAGE)
+            return false
+        }
+        if (_state.value.inspecting) return false
+        beginInspect(id, preserveSummary = true)
+        return true
+    }
+
     /**
      * 提交加密备份的解锁密码：读取保存的待校验备份 id 并以密码重新校验；
      * 密码为空时仅提示，不发起网关调用。返回 false 表示未提交。
@@ -316,6 +410,8 @@ class BackupViewModel(
 
     private fun beginInspect(id: String, preserveSummary: Boolean, password: String? = null) {
         val requestId = inspectRequestId.incrementAndGet()
+        // 备份内容可能已变化：旧预演与在途预演请求一并作废
+        planRequestId.incrementAndGet()
         if (!preserveSummary) {
             // 重新选择备份：恢复策略回到默认，旧的恢复汇总作废
             savedState.remove<String>(KEY_RESTORE_STRATEGY)
@@ -332,6 +428,10 @@ class BackupViewModel(
                 restoreProgress = null,
                 restoreCancelRequested = false,
                 restoreStrategy = if (preserveSummary) it.restoreStrategy else RestoreStrategy.SKIP_EXISTING,
+                restorePlan = null,
+                restorePlanLoading = false,
+                restoreTask = null,
+                rollbackSummary = null,
             )
         }
         cancelRestoreRequested = false
@@ -408,6 +508,7 @@ class BackupViewModel(
             return
         }
         inspectRequestId.incrementAndGet()
+        planRequestId.incrementAndGet()
         cancelRestoreRequested = false
         savedState.remove<String>(KEY_INSPECTED_BACKUP_ID)
         savedState.remove<String>(KEY_RESTORE_STRATEGY)
@@ -424,6 +525,11 @@ class BackupViewModel(
                 restoreProgress = null,
                 restoreCancelRequested = false,
                 restoreStrategy = RestoreStrategy.SKIP_EXISTING,
+                restorePlan = null,
+                restorePlanLoading = false,
+                restoreTask = null,
+                restoreRetryable = 0,
+                rollbackSummary = null,
             )
         }
     }
@@ -432,11 +538,94 @@ class BackupViewModel(
     fun setRestoreStrategy(strategy: RestoreStrategy) {
         if (_state.value.restoring) return
         savedState[KEY_RESTORE_STRATEGY] = strategy.name
-        _state.update { it.copy(restoreStrategy = strategy) }
+        // 策略变化后旧预演不再有效，需要重新预演
+        planRequestId.incrementAndGet()
+        _state.update {
+            it.copy(restoreStrategy = strategy, restorePlan = null, restorePlanLoading = false)
+        }
     }
 
-    /** 返回 false 表示未开始恢复（无可恢复预览、权限不足或预览无联系人）。 */
-    fun restoreContacts(): Boolean {
+    /**
+     * 生成恢复预演：只读列出将新增 / 覆盖 / 跳过 / 冲突的条目与受影响应用与账户，不写入任何数据。
+     * 返回 false 表示未发起预演（无预览、缺权限、备份无联系人或正在恢复）。
+     */
+    fun prepareRestore(): Boolean {
+        val snapshot = _state.value
+        val preview = snapshot.importPreview
+        if (preview == null) {
+            postMessage("请先选择并校验备份文件")
+            return false
+        }
+        if (snapshot.restoring || snapshot.restorePlanLoading) return false
+        if (!gateway.isPermissionGranted(DataType.CONTACTS)) {
+            refreshPermissions()
+            postMessage("恢复联系人需要通讯录读写权限，请先在权限引导中完成授权")
+            return false
+        }
+        if (preview.payload.contacts.isEmpty()) {
+            postMessage("备份中没有联系人，无需恢复")
+            return false
+        }
+        val requestId = planRequestId.incrementAndGet()
+        _state.update { it.copy(restorePlanLoading = true, restorePlan = null) }
+        val options = RestoreOptions(snapshot.restoreStrategy)
+        workScope.launch {
+            val plan = try {
+                gateway.planRestore(preview.payload, options)
+            } catch (e: Exception) {
+                RestorePlan.unavailable(preview.payload.contacts.size, "恢复预演失败：${e.message ?: "未知错误"}")
+            }
+            if (requestId != planRequestId.get()) return@launch
+            _state.update { it.copy(restorePlanLoading = false, restorePlan = plan) }
+            if (!plan.available) {
+                postMessage(plan.unavailableReason.ifBlank { "当前环境无法预演恢复结果" })
+            }
+        }
+        return true
+    }
+
+    /** 用户确认预演后执行恢复；返回 false 表示未开始（没有可用预演或正在恢复）。 */
+    fun confirmRestorePlan(): Boolean {
+        val plan = _state.value.restorePlan
+        if (plan == null) {
+            postMessage("请先生成恢复预演，确认后再恢复")
+            return false
+        }
+        if (!plan.available) {
+            postMessage("当前无法预演恢复结果，请先解决预演失败的原因后重试")
+            return false
+        }
+        return startRestoreTask(retryFailedOnly = false)
+    }
+
+    /** 只重试上次失败的条目（已完成部分不重复处理）；返回 false 表示未开始。 */
+    fun retryFailedRestore(): Boolean {
+        val snapshot = _state.value
+        if (snapshot.restoring) return false
+        if (snapshot.retryableCount <= 0) {
+            postMessage("没有需要重试的失败项")
+            return false
+        }
+        val pending = snapshot.pendingRestore
+        val backupId = savedState.get<String>(KEY_INSPECTED_BACKUP_ID).orEmpty()
+        if (pending != null && pending.backupId.isNotBlank() && backupId.isNotBlank() && pending.backupId != backupId) {
+            postMessage("上次恢复记录属于其他备份，请重新预演后再恢复")
+            return false
+        }
+        if (pending != null && pending.strategy != snapshot.restoreStrategy) {
+            postMessage("恢复策略已变化，无法只重试失败项，请重新预演后再恢复")
+            return false
+        }
+        return startRestoreTask(retryFailedOnly = true)
+    }
+
+    /**
+     * 直接恢复联系人（不经过预演确认）：保留给已有调用与兼容入口，
+     * 界面统一走「预演 → 确认」流程。返回 false 表示未开始恢复。
+     */
+    fun restoreContacts(): Boolean = startRestoreTask(retryFailedOnly = false)
+
+    private fun startRestoreTask(retryFailedOnly: Boolean): Boolean {
         val snapshot = _state.value
         val preview = snapshot.importPreview
         if (preview == null) {
@@ -455,6 +644,8 @@ class BackupViewModel(
         }
         cancelRestoreRequested = false
         val total = preview.payload.contacts.size
+        val backupId = savedState.get<String>(KEY_INSPECTED_BACKUP_ID).orEmpty()
+        val options = RestoreOptions(snapshot.restoreStrategy)
         persistSummary(null)
         _state.update {
             it.copy(
@@ -463,27 +654,43 @@ class BackupViewModel(
                 importError = null,
                 restoreProgress = RestoreProgress(0, total),
                 restoreCancelRequested = false,
+                restorePlan = null,
+                restorePlanLoading = false,
+                restoreTask = null,
+                restoreRetryable = 0,
+                rollbackSummary = null,
             )
         }
-        val options = RestoreOptions(snapshot.restoreStrategy)
         workScope.launch {
-            val summary = try {
-                gateway.restoreContacts(
+            val outcome = try {
+                val result = gateway.restoreTask(
                     payload = preview.payload,
                     options = options,
+                    backupId = backupId,
+                    fileName = preview.fileName,
+                    retryFailedOnly = retryFailedOnly,
                     onProgress = { done, count ->
                         _state.update { it.copy(restoreProgress = RestoreProgress(done, count)) }
                     },
+                    onTaskUpdate = { task -> _state.update { it.copy(restoreTask = task) } },
                     isCancelled = { cancelRestoreRequested },
                 )
+                Triple(result.summary, result.retryableCount, result.rollbackAvailable)
             } catch (e: Exception) {
-                RestoreSummary(
-                    total = total,
-                    succeeded = 0,
-                    failed = total,
-                    failures = listOf("恢复失败：${e.message ?: "未知错误"}"),
+                Triple(
+                    RestoreSummary(
+                        total = total,
+                        succeeded = 0,
+                        failed = total,
+                        failures = listOf("恢复失败：${e.message ?: "未知错误"}"),
+                    ),
+                    0,
+                    false,
                 )
             }
+            val summary = outcome.first
+            val retryable = outcome.second
+            val rollbackAvailable = outcome.third
             cancelRestoreRequested = false
             persistSummary(summary)
             _state.update {
@@ -492,11 +699,58 @@ class BackupViewModel(
                     restoreProgress = null,
                     restoreCancelRequested = false,
                     restoreSummary = summary,
+                    restoreRetryable = retryable,
+                    restoreRollbackAvailable = rollbackAvailable,
                 )
             }
             postMessage(formatRestoreMessage(summary))
+            refreshPendingTasks()
         }
         return true
+    }
+
+    /** 回滚最近一次恢复：撤销本应用在本次恢复中写入的内容（删除新增联系人、还原被改写的行）。 */
+    fun rollbackRestore(): Boolean {
+        val snapshot = _state.value
+        if (snapshot.restoring || snapshot.rollingBack) return false
+        if (!snapshot.rollbackAvailable) {
+            postMessage("没有可回滚的恢复记录")
+            return false
+        }
+        cancelRollbackRequested = false
+        _state.update { it.copy(rollingBack = true, rollbackSummary = null, rollbackCancelRequested = false) }
+        workScope.launch {
+            val summary = try {
+                gateway.rollbackRestore { cancelRollbackRequested }
+            } catch (e: Exception) {
+                RollbackSummary(
+                    supported = true,
+                    failed = 1,
+                    failures = listOf("回滚失败：${e.message ?: "未知错误"}"),
+                )
+            }
+            cancelRollbackRequested = false
+            val cleared = summary.supported && summary.succeeded
+            _state.update {
+                it.copy(
+                    rollingBack = false,
+                    rollbackCancelRequested = false,
+                    rollbackSummary = summary,
+                    restoreRollbackAvailable = if (cleared) false else it.restoreRollbackAvailable,
+                    restoreRetryable = if (cleared) 0 else it.restoreRetryable,
+                )
+            }
+            postMessage(formatRollbackMessage(summary))
+            refreshPendingTasks()
+        }
+        return true
+    }
+
+    /** 请求取消正在进行的回滚：当前操作完成后停止，剩余操作保留以便再次回滚。 */
+    fun cancelRollback() {
+        if (!_state.value.rollingBack || cancelRollbackRequested) return
+        cancelRollbackRequested = true
+        _state.update { it.copy(rollbackCancelRequested = true) }
     }
 
     /**
@@ -575,6 +829,15 @@ class BackupViewModel(
             return "已取消恢复：" + parts.joinToString("，")
         }
         return "恢复完成：" + parts.joinToString("，")
+    }
+
+    internal fun formatRollbackMessage(summary: RollbackSummary): String = when {
+        !summary.supported -> summary.message.ifBlank { "当前环境不支持回滚" }
+        summary.total == 0 && summary.failed == 0 -> summary.message.ifBlank { "没有可回滚的恢复记录" }
+        summary.failed > 0 -> "回滚部分完成：已撤销 ${summary.total} 项，失败 ${summary.failed} 项，可再次回滚"
+        else ->
+            "已回滚本次恢复：删除新增联系人 ${summary.removedContacts} 条，" +
+                "还原 ${summary.revertedRows} 行，删除新增数据行 ${summary.removedRows} 行"
     }
 
     companion object {

@@ -46,16 +46,20 @@ import com.zenkit.backup.domain.ContactRecord
 import com.zenkit.backup.domain.DataType
 import com.zenkit.backup.domain.HistoryEntry
 import com.zenkit.backup.domain.ImportPreview
+import com.zenkit.backup.domain.RestoreAction
+import com.zenkit.backup.domain.RestorePlan
+import com.zenkit.backup.domain.RestorePlanItem
 import com.zenkit.backup.domain.RestoreStrategy
 import com.zenkit.backup.domain.RestoreSummary
+import com.zenkit.backup.domain.RollbackSummary
 import com.zenkit.backup.ui.BackupUiState
-import com.zenkit.backup.ui.RestoreProgress
 import com.zenkit.backup.ui.components.AnimatedCount
 import com.zenkit.backup.ui.components.BackupCard
 import com.zenkit.backup.ui.components.BadgeChip
 import com.zenkit.backup.ui.components.CheckCircleGlyph
 import com.zenkit.backup.ui.components.CheckGlyph
 import com.zenkit.backup.ui.components.ChevronRightGlyph
+import com.zenkit.backup.ui.components.ConfirmDialog
 import com.zenkit.backup.ui.components.FileGlyph
 import com.zenkit.backup.ui.components.PrimaryButton
 import com.zenkit.backup.ui.components.RestoreGlyph
@@ -64,7 +68,10 @@ import com.zenkit.backup.ui.components.SectionLabel
 import com.zenkit.backup.ui.components.SegmentedControl
 import com.zenkit.backup.ui.components.ShimmerBox
 import com.zenkit.backup.ui.components.StatusCard
+import com.zenkit.backup.ui.components.StatusDot
 import com.zenkit.backup.ui.components.StatusTone
+import com.zenkit.backup.ui.components.TaskStageList
+import com.zenkit.backup.ui.components.VerificationList
 import com.zenkit.backup.ui.components.WarningGlyph
 import com.zenkit.backup.ui.components.contentSwitchTransition
 import com.zenkit.backup.ui.components.staggeredAppear
@@ -74,18 +81,23 @@ import com.zenkit.backup.ui.theme.BackupDesign
 import com.zenkit.backup.ui.theme.BackupPillShape
 import com.zenkit.backup.ui.theme.BackupSmallShape
 
-/** 导入页：选择备份文件 → 校验并预览条目数量 → 恢复联系人 → 成功 / 跳过 / 失败汇总。 */
+/** 导入页：选择备份文件 → 校验并预览条目数量 → 预演 → 确认恢复 → 汇总 / 重试 / 回滚。 */
 @Composable
 fun ImportScreen(
     state: BackupUiState,
     onPickFile: () -> Unit,
     onPickLocal: (String) -> Unit,
-    onRestore: () -> Unit,
     onOpenPermissions: () -> Unit,
     onClear: () -> Unit,
     onStrategyChange: (RestoreStrategy) -> Unit,
     onCancelRestore: () -> Unit,
     onSubmitPassword: (String) -> Unit,
+    onPrepareRestore: () -> Unit = {},
+    onConfirmRestore: () -> Unit = {},
+    onRetryFailed: () -> Unit = {},
+    onRollback: () -> Unit = {},
+    onCancelRollback: () -> Unit = {},
+    onReverify: () -> Unit = {},
 ) {
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
@@ -247,18 +259,36 @@ fun ImportScreen(
                     Spacer(Modifier.height(12.dp))
                     PreviewCard(preview)
                     Spacer(Modifier.height(12.dp))
+                    val verification = state.importVerification
+                    if (verification != null) {
+                        BackupCard {
+                            VerificationList(verification = verification)
+                            Spacer(Modifier.height(12.dp))
+                            SecondaryButton(
+                                text = "恢复前重新校验",
+                                onClick = onReverify,
+                                enabled = !state.inspecting && !state.restoring && !state.rollingBack,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    }
                     RestoreActionCard(
                         preview = preview,
-                        contactsReady = state.contactsReady,
-                        restoring = state.restoring,
-                        progress = state.restoreProgress,
-                        cancelRequested = state.restoreCancelRequested,
-                        strategy = state.restoreStrategy,
+                        state = state,
                         onStrategyChange = onStrategyChange,
-                        onRestore = onRestore,
+                        onPrepare = onPrepareRestore,
+                        onConfirm = onConfirmRestore,
                         onOpenPermissions = onOpenPermissions,
                         onCancelRestore = onCancelRestore,
                     )
+                    val task = state.restoreTask
+                    if (state.restoring && task != null) {
+                        Spacer(Modifier.height(12.dp))
+                        BackupCard {
+                            TaskStageList(task = task)
+                        }
+                    }
                     AnimatedVisibility(
                         visible = state.restoreSummary != null && !state.restoring,
                         enter = fadeIn(tween(220)) + slideInVertically(tween(260)) { it / 6 },
@@ -271,8 +301,23 @@ fun ImportScreen(
                             }
                         }
                     }
+                    RestoreFollowUpCard(
+                        state = state,
+                        onRetryFailed = onRetryFailed,
+                        onRollback = onRollback,
+                        onCancelRollback = onCancelRollback,
+                    )
                 }
             }
+        }
+
+        val pendingRestore = state.pendingRestore
+        if (pendingRestore != null && state.importPreview == null && !state.restoring && !state.rollingBack) {
+            Spacer(Modifier.height(12.dp))
+            PendingRestoreCard(
+                state = state,
+                onRollback = onRollback,
+            )
         }
 
         Spacer(Modifier.height(24.dp))
@@ -628,18 +673,21 @@ private fun CountTile(
 @Composable
 private fun RestoreActionCard(
     preview: ImportPreview,
-    contactsReady: Boolean,
-    restoring: Boolean,
-    progress: RestoreProgress?,
-    cancelRequested: Boolean,
-    strategy: RestoreStrategy,
+    state: BackupUiState,
     onStrategyChange: (RestoreStrategy) -> Unit,
-    onRestore: () -> Unit,
+    onPrepare: () -> Unit,
+    onConfirm: () -> Unit,
     onOpenPermissions: () -> Unit,
     onCancelRestore: () -> Unit,
 ) {
     val palette = BackupDesign.palette
+    val colors = MaterialTheme.colorScheme
     val contactCount = preview.counts.contacts
+    val restoring = state.restoring
+    val strategy = state.restoreStrategy
+    val plan = state.restorePlan
+    val progress = state.restoreProgress
+    var showConfirm by remember { mutableStateOf(false) }
     BackupCard {
         when {
             contactCount == 0 -> {
@@ -649,7 +697,7 @@ private fun RestoreActionCard(
                     tone = StatusTone.WARNING,
                 )
             }
-            !contactsReady -> {
+            !state.contactsReady -> {
                 StatusCard(
                     title = "需要通讯录读写权限",
                     description = "恢复联系人前，请先在权限引导中完成通讯录授权。",
@@ -665,12 +713,12 @@ private fun RestoreActionCard(
             }
             else -> {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    RestoreGlyph(modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                    RestoreGlyph(modifier = Modifier.size(20.dp), tint = colors.primary)
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = "恢复联系人到本机通讯录",
                         style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = colors.onSurface,
                     )
                 }
                 Spacer(Modifier.height(10.dp))
@@ -696,14 +744,7 @@ private fun RestoreActionCard(
                     color = palette.mutedText,
                 )
                 Spacer(Modifier.height(10.dp))
-                PrimaryButton(
-                    text = if (restoring) "正在恢复联系人…" else "恢复联系人（$contactCount 条）",
-                    onClick = onRestore,
-                    enabled = !restoring,
-                    loading = restoring,
-                )
                 if (restoring) {
-                    Spacer(Modifier.height(10.dp))
                     ShimmerBox(
                         modifier = Modifier
                             .fillMaxWidth(progress?.fraction?.takeIf { it > 0.02f } ?: 1f)
@@ -724,14 +765,447 @@ private fun RestoreActionCard(
                         )
                         Spacer(Modifier.width(10.dp))
                         SecondaryButton(
-                            text = if (cancelRequested) "正在取消…" else "取消恢复",
+                            text = if (state.restoreCancelRequested) "正在取消…" else "取消恢复",
                             onClick = onCancelRestore,
-                            enabled = !cancelRequested,
+                            enabled = !state.restoreCancelRequested,
                         )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "已完成的条目会记录在恢复日志里：中断后重新选择同一备份继续，会跳过已完成的条目。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedText,
+                    )
+                } else {
+                    PrimaryButton(
+                        text = when {
+                            state.restorePlanLoading -> "正在预演…"
+                            plan == null -> "预演恢复（$contactCount 条）"
+                            else -> "重新预演"
+                        },
+                        onClick = onPrepare,
+                        enabled = !state.restorePlanLoading && !state.rollingBack,
+                        loading = state.restorePlanLoading,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (plan == null) {
+                        Text(
+                            text = "恢复前先预演：列出将新增 / 覆盖 / 冲突的条目与受影响应用，确认后才写入本机。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.mutedText,
+                        )
+                    } else {
+                        RestorePlanBlock(plan = plan)
+                        Spacer(Modifier.height(12.dp))
+                        if (plan.available) {
+                            PrimaryButton(
+                                text = if (plan.writeCount > 0) {
+                                    "确认恢复（写入 ${plan.writeCount} 条）"
+                                } else {
+                                    "确认恢复（不写入任何数据）"
+                                },
+                                onClick = {
+                                    if (plan.requiresOverwriteConfirm || plan.conflicts.isNotEmpty()) {
+                                        showConfirm = true
+                                    } else {
+                                        onConfirm()
+                                    }
+                                },
+                                enabled = !state.rollingBack,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "执行前会自动生成回滚日志；恢复失败或不满意时可回滚到操作前。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.mutedText,
+                            )
+                        } else {
+                            StatusCard(
+                                title = "无法预演恢复结果",
+                                description = plan.unavailableReason.ifBlank { "当前环境读不到本机联系人，已阻止恢复。" },
+                                tone = StatusTone.WARNING,
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+    if (showConfirm && plan != null) {
+        ConfirmDialog(
+            title = "确认执行恢复？",
+            text = buildString {
+                if (plan.requiresOverwriteConfirm) {
+                    append("将覆盖更新 ${plan.toUpdate.size} 个已存在的联系人（合并备份中的姓名、号码、邮箱、单位、地址与备注，本机其它字段保留）。")
+                }
+                if (plan.conflicts.isNotEmpty()) {
+                    if (isNotEmpty()) append("\n")
+                    append("有 ${plan.conflicts.size} 项无法安全处理，会被跳过并记入失败明细。")
+                }
+                append("\n执行前会生成回滚日志，可随时回滚到操作前。")
+            },
+            confirmText = if (plan.requiresOverwriteConfirm) "确认覆盖" else "确认恢复",
+            danger = plan.requiresOverwriteConfirm,
+            onConfirm = {
+                showConfirm = false
+                onConfirm()
+            },
+            onDismiss = { showConfirm = false },
+        )
+    }
+}
+
+/** 恢复预演明细：新增 / 覆盖 / 跳过 / 冲突数量、受影响应用与账户，以及会写入或需确认的条目。 */
+@Composable
+private fun RestorePlanBlock(plan: RestorePlan) {
+    val palette = BackupDesign.palette
+    val colors = MaterialTheme.colorScheme
+    val interesting = plan.items.filter { it.action != RestoreAction.SKIP }.take(8)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(BackupSmallShape)
+            .background(palette.fieldBackground)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "预演结果",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.mutedText,
+                modifier = Modifier.weight(1f),
+            )
+            BadgeChip("只读预演", colors.primaryContainer, colors.onPrimaryContainer)
+        }
+        Text(
+            text = plan.describe(),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.onSurface,
+        )
+        if (plan.affectedApps.isNotEmpty()) {
+            Text(
+                text = "受影响应用：${plan.affectedApps.joinToString("、")}",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.mutedText,
+            )
+        }
+        if (plan.affectedAccounts.isNotEmpty()) {
+            Text(
+                text = "受影响账户：${plan.affectedAccounts.joinToString("、")}",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.mutedText,
+            )
+        }
+        interesting.forEach { item ->
+            PlanItemRow(item = item)
+        }
+        val hidden = plan.items.count { it.action != RestoreAction.SKIP } - interesting.size
+        if (hidden > 0) {
+            Text(
+                text = "…另有 $hidden 项会按同样规则处理",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.mutedText,
+            )
+        }
+        if (plan.toSkip.isNotEmpty()) {
+            Text(
+                text = "${plan.toSkip.size} 项将被跳过（已存在、无需修改或备份内重复）",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.mutedText,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlanItemRow(item: RestorePlanItem) {
+    val palette = BackupDesign.palette
+    val colors = MaterialTheme.colorScheme
+    val label: String
+    val container: Color
+    val content: Color
+    val dot: Color
+    when (item.action) {
+        RestoreAction.ADD -> {
+            label = "新增"
+            container = palette.successContainer
+            content = palette.successContent
+            dot = palette.success
+        }
+        RestoreAction.UPDATE -> {
+            label = "覆盖"
+            container = colors.primaryContainer
+            content = colors.onPrimaryContainer
+            dot = colors.primary
+        }
+        RestoreAction.SKIP -> {
+            label = "跳过"
+            container = palette.innerTile
+            content = palette.mutedText
+            dot = palette.mutedText
+        }
+        RestoreAction.CONFLICT -> {
+            label = "冲突"
+            container = palette.dangerContainer
+            content = palette.dangerContent
+            dot = colors.error
+        }
+    }
+    Row(verticalAlignment = Alignment.Top) {
+        StatusDot(
+            color = dot,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+            )
+            if (item.reason.isNotBlank()) {
+                Text(
+                    text = item.reason,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                )
+            }
+            if (item.changedFields.isNotEmpty()) {
+                Text(
+                    text = "将更新：${item.changedFields.joinToString("、")}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        BadgeChip(label, container, content)
+    }
+}
+
+/** 恢复后的后续操作：单独重试失败项、回滚本次恢复（删除类操作需二次确认）。 */
+@Composable
+private fun RestoreFollowUpCard(
+    state: BackupUiState,
+    onRetryFailed: () -> Unit,
+    onRollback: () -> Unit,
+    onCancelRollback: () -> Unit,
+) {
+    val palette = BackupDesign.palette
+    val colors = MaterialTheme.colorScheme
+    var showRollbackConfirm by remember { mutableStateOf(false) }
+    val retryable = state.retryableCount
+    val rollbackAvailable = state.rollbackAvailable
+    val rollbackSummary = state.rollbackSummary
+    if (retryable <= 0 && !rollbackAvailable && !state.rollingBack && rollbackSummary == null) return
+    Column {
+        Spacer(Modifier.height(12.dp))
+        BackupCard {
+            Text(
+                text = "后续操作",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+            )
+            if (retryable > 0) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "有 $retryable 条失败项可单独重试，已完成的条目不会重复处理。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                )
+                Spacer(Modifier.height(10.dp))
+                PrimaryButton(
+                    text = "重试失败项（$retryable 条）",
+                    onClick = onRetryFailed,
+                    enabled = !state.restoring && !state.rollingBack && !state.restorePlanLoading,
+                )
+            }
+            if (rollbackAvailable) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "回滚会删除本次恢复新增的联系人、还原被改写的字段，把通讯录恢复到操作前。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.mutedText,
+                )
+                Spacer(Modifier.height(10.dp))
+                SecondaryButton(
+                    text = "回滚本次恢复",
+                    onClick = { showRollbackConfirm = true },
+                    enabled = !state.restoring && !state.rollingBack,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (state.rollingBack) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = colors.primary,
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "正在回滚…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedText,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    SecondaryButton(
+                        text = if (state.rollbackCancelRequested) "正在取消…" else "取消回滚",
+                        onClick = onCancelRollback,
+                        enabled = !state.rollbackCancelRequested,
+                    )
+                }
+            }
+            if (rollbackSummary != null) {
+                Spacer(Modifier.height(12.dp))
+                RollbackResultBlock(summary = rollbackSummary)
+            }
+        }
+    }
+    if (showRollbackConfirm) {
+        ConfirmDialog(
+            title = "确认回滚本次恢复？",
+            text = "将删除本次恢复新增的联系人与数据行，并把被改写的字段还原到恢复前的值。" +
+                "回滚按相反顺序执行，中途失败时剩余部分可再次回滚。该操作不可撤销。",
+            confirmText = "确认回滚",
+            danger = true,
+            onConfirm = {
+                showRollbackConfirm = false
+                onRollback()
+            },
+            onDismiss = { showRollbackConfirm = false },
+        )
+    }
+}
+
+@Composable
+private fun RollbackResultBlock(summary: RollbackSummary) {
+    val palette = BackupDesign.palette
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(BackupSmallShape)
+            .background(if (summary.failed > 0) palette.warningContainer else palette.fieldBackground)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = when {
+                !summary.supported -> "当前环境不支持回滚"
+                summary.total == 0 && summary.failed == 0 -> "没有可回滚的内容"
+                summary.failed > 0 -> "回滚部分完成"
+                else -> "已回滚到操作前"
+            },
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = if (summary.failed > 0) palette.warningContent else palette.mutedText,
+        )
+        if (summary.supported && summary.total > 0) {
+            Text(
+                text = "删除新增联系人 ${summary.removedContacts} 条 · 还原 ${summary.revertedRows} 行 · " +
+                    "删除新增数据行 ${summary.removedRows} 行",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurface,
+            )
+        }
+        if (summary.message.isNotBlank()) {
+            Text(
+                text = summary.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.mutedText,
+            )
+        }
+        summary.failures.forEach { failure ->
+            Text(
+                text = "· $failure",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.dangerContent,
+            )
+        }
+    }
+}
+
+/** 没有选中备份时展示上次恢复任务的遗留状态：可回滚，或重新选择同一备份后继续。 */
+@Composable
+private fun PendingRestoreCard(
+    state: BackupUiState,
+    onRollback: () -> Unit,
+) {
+    val palette = BackupDesign.palette
+    val colors = MaterialTheme.colorScheme
+    var showRollbackConfirm by remember { mutableStateOf(false) }
+    val pending = state.pendingRestore
+    if (pending == null) return
+    BackupCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "上次恢复任务",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            BadgeChip(
+                text = if (pending.rollbackAvailable) "可回滚" else "已结束",
+                container = if (pending.rollbackAvailable) palette.warningContainer else palette.innerTile,
+                content = if (pending.rollbackAvailable) palette.warningContent else palette.mutedText,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "${pending.fileName.ifBlank { "备份文件" }} · " +
+                (if (pending.strategy == RestoreStrategy.OVERWRITE_EXISTING) "覆盖已存在" else "跳过已存在"),
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.mutedText,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = buildString {
+                append("已处理 ${pending.journal.processedCount} / ${pending.journal.total} 条")
+                if (pending.pendingCount > 0) append("，未处理 ${pending.pendingCount} 条")
+                if (pending.retryableCount > 0) append("，失败 ${pending.retryableCount} 条")
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.mutedText,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "重新选择该备份并预演后继续，会跳过已完成的条目；也可以直接回滚上次恢复。",
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.mutedText,
+        )
+        if (pending.rollbackAvailable) {
+            Spacer(Modifier.height(12.dp))
+            SecondaryButton(
+                text = "回滚上次恢复",
+                onClick = { showRollbackConfirm = true },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+    if (showRollbackConfirm) {
+        ConfirmDialog(
+            title = "确认回滚上次恢复？",
+            text = "将删除上次恢复新增的联系人与数据行，并把被改写的字段还原到恢复前的值。该操作不可撤销。",
+            confirmText = "确认回滚",
+            danger = true,
+            onConfirm = {
+                showRollbackConfirm = false
+                onRollback()
+            },
+            onDismiss = { showRollbackConfirm = false },
+        )
     }
 }
 

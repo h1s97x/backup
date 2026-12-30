@@ -83,6 +83,8 @@ import com.zenkit.backup.ui.components.ShieldPlainGlyph
 import com.zenkit.backup.ui.components.SmsGlyph
 import com.zenkit.backup.ui.components.StatusCard
 import com.zenkit.backup.ui.components.StatusTone
+import com.zenkit.backup.ui.components.TaskStageList
+import com.zenkit.backup.ui.components.VerificationList
 import com.zenkit.backup.ui.components.WarningGlyph
 import com.zenkit.backup.ui.components.shimmerSweep
 import com.zenkit.backup.ui.components.staggeredAppear
@@ -113,6 +115,8 @@ fun HomeScreen(
     onStartExport: (String?) -> Unit,
     onOpenPermissions: () -> Unit,
     onSaveCopy: () -> Unit,
+    onCancelExport: () -> Unit = {},
+    onDiscardPendingExport: () -> Unit = {},
 ) {
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
@@ -360,6 +364,17 @@ fun HomeScreen(
             )
         }
 
+        val pendingExport = state.pendingExport
+        if (pendingExport != null && !state.exporting) {
+            Spacer(Modifier.height(14.dp))
+            PendingExportCard(
+                state = state,
+                onResume = startExportValidated,
+                onDiscard = onDiscardPendingExport,
+                modifier = Modifier.staggeredAppear(index = 6, key = "homePendingExport"),
+            )
+        }
+
         AnimatedVisibility(
             visible = state.exporting,
             enter = fadeIn() + slideInVertically { it / 6 },
@@ -367,7 +382,27 @@ fun HomeScreen(
         ) {
             Column {
                 Spacer(Modifier.height(14.dp))
-                ExportProgressCard(stage = state.exportStage)
+                val task = state.exportTask
+                if (task != null) {
+                    BackupCard {
+                        TaskStageList(task = task)
+                        Spacer(Modifier.height(12.dp))
+                        SecondaryButton(
+                            text = if (state.exportCancelRequested) "正在取消…" else "取消备份",
+                            onClick = onCancelExport,
+                            enabled = !state.exportCancelRequested,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "取消后已完成的条目会保留在检查点里，下次备份时校验通过即直接复用。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.mutedText,
+                        )
+                    }
+                } else {
+                    ExportProgressCard(stage = state.exportStage)
+                }
             }
         }
 
@@ -701,6 +736,68 @@ private fun ExportProgressCard(stage: ExportStage?) {
 }
 
 @Composable
+private fun PendingExportCard(
+    state: BackupUiState,
+    onResume: () -> Unit,
+    onDiscard: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = BackupDesign.palette
+    val colors = MaterialTheme.colorScheme
+    val checkpoint = state.pendingExport ?: return
+    val done = DataType.entries.mapNotNull { type -> checkpoint.entry(type) }
+    BackupCard(modifier = modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "上次备份未完成",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            BadgeChip("已完成 ${done.size} 类", palette.warningContainer, palette.warningContent)
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = if (done.isEmpty()) {
+                "还没有完成任何一类数据，继续备份会从头读取。"
+            } else {
+                done.joinToString(" · ") { entry -> "${entry.type.label()} ${entry.count} 条" }
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = palette.mutedText,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = if (state.pendingExportMatchesSelection) {
+                "继续备份时先校验已完成的条目，通过则直接复用，不再重新读取设备数据。"
+            } else {
+                "当前勾选项与上次不同：继续备份会放弃旧进度并重新读取全部数据。"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (state.pendingExportMatchesSelection) palette.mutedText else palette.warningContent,
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PrimaryButton(
+                text = "继续备份",
+                onClick = onResume,
+                enabled = state.hasSelection,
+                modifier = Modifier.weight(1f),
+            )
+            SecondaryButton(
+                text = "放弃续传",
+                onClick = onDiscard,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
 private fun ExportSuccessCard(result: ExportResult.Success, onSaveCopy: () -> Unit) {
     val info = result.info
     val palette = BackupDesign.palette
@@ -773,6 +870,11 @@ private fun ExportSuccessCard(result: ExportResult.Success, onSaveCopy: () -> Un
             }
         }
         Spacer(Modifier.height(12.dp))
+        val verification = info.verification
+        if (verification.entries.isNotEmpty()) {
+            VerificationList(verification = verification)
+            Spacer(Modifier.height(12.dp))
+        }
         SecondaryButton(
             text = "另存到其他位置 / SD 卡",
             onClick = onSaveCopy,

@@ -2,13 +2,19 @@ package com.zenkit.backup.ui
 
 import com.zenkit.backup.domain.BackupSelection
 import com.zenkit.backup.domain.BackupSettings
+import com.zenkit.backup.domain.BackupTask
+import com.zenkit.backup.domain.BackupVerification
 import com.zenkit.backup.domain.DataType
+import com.zenkit.backup.domain.ExportCheckpoint
 import com.zenkit.backup.domain.ExportResult
 import com.zenkit.backup.domain.ExportStage
 import com.zenkit.backup.domain.HistoryEntry
 import com.zenkit.backup.domain.ImportPreview
+import com.zenkit.backup.domain.RestorePlan
 import com.zenkit.backup.domain.RestoreStrategy
 import com.zenkit.backup.domain.RestoreSummary
+import com.zenkit.backup.domain.RestoreTaskState
+import com.zenkit.backup.domain.RollbackSummary
 import com.zenkit.backup.domain.UiMessage
 
 data class BackupUiState(
@@ -18,6 +24,12 @@ data class BackupUiState(
     val exporting: Boolean = false,
     val exportStage: ExportStage? = null,
     val exportResult: ExportResult? = null,
+    /** 当前导出任务（各阶段进度与已完成 / 失败 / 取消状态）；未开始时为 null。 */
+    val exportTask: BackupTask? = null,
+    /** 用户已点击「取消备份」，等待当前步骤结束后停止。 */
+    val exportCancelRequested: Boolean = false,
+    /** 上次未完成、可续传的导出检查点（启动时从网关读取）。 */
+    val pendingExport: ExportCheckpoint? = null,
     val history: List<HistoryEntry> = emptyList(),
     val historyLoading: Boolean = false,
     val inspecting: Boolean = false,
@@ -33,6 +45,24 @@ data class BackupUiState(
     /** 用户已点击「取消恢复」，等待当前条目处理完即停止。 */
     val restoreCancelRequested: Boolean = false,
     val restoreSummary: RestoreSummary? = null,
+    /** 恢复预演结果：逐条列出将新增 / 覆盖 / 跳过 / 冲突的条目，用户确认后才执行。 */
+    val restorePlan: RestorePlan? = null,
+    /** 正在生成恢复预演。 */
+    val restorePlanLoading: Boolean = false,
+    /** 当前恢复任务（阶段进度与状态）；未开始时为 null。 */
+    val restoreTask: BackupTask? = null,
+    /** 可单独重试的失败条数（不丢已完成部分）。 */
+    val restoreRetryable: Int = 0,
+    /** 是否可回滚本次恢复（存在回滚日志）。 */
+    val restoreRollbackAvailable: Boolean = false,
+    /** 正在回滚本次恢复。 */
+    val rollingBack: Boolean = false,
+    /** 用户已点击「取消回滚」。 */
+    val rollbackCancelRequested: Boolean = false,
+    /** 最近一次回滚结果。 */
+    val rollbackSummary: RollbackSummary? = null,
+    /** 上次恢复任务的持久化状态（用于续跑、重试失败项与回滚）。 */
+    val pendingRestore: RestoreTaskState? = null,
     /** 本机已存在联系人的处理方式：跳过或覆盖更新。 */
     val restoreStrategy: RestoreStrategy = RestoreStrategy.SKIP_EXISTING,
     val message: UiMessage? = null,
@@ -51,6 +81,26 @@ data class BackupUiState(
 
     val contactsReady: Boolean
         get() = permissions[DataType.CONTACTS] == true
+
+    /** 恢复前的备份校验信息（条目清单、大小与校验和），由导入校验结果生成。 */
+    val importVerification: BackupVerification?
+        get() = importPreview?.let { BackupVerification.fromPreview(it) }
+
+    /** 备份完成后的校验信息（条目清单、大小与校验和），可在恢复前核对。 */
+    val exportVerification: BackupVerification?
+        get() = (exportResult as? ExportResult.Success)?.info?.verification
+
+    /** 未完成的导出检查点是否与当前勾选项一致（不一致时续传会重新读取）。 */
+    val pendingExportMatchesSelection: Boolean
+        get() = pendingExport?.matches(selection) == true
+
+    /** 是否存在可回滚的恢复记录（当前会话或上次持久化状态）。 */
+    val rollbackAvailable: Boolean
+        get() = restoreRollbackAvailable || pendingRestore?.rollbackAvailable == true
+
+    /** 是否存在可重试的失败项（当前会话或上次持久化状态）。 */
+    val retryableCount: Int
+        get() = maxOf(restoreRetryable, pendingRestore?.retryableCount ?: 0)
 }
 
 data class RestoreProgress(val done: Int, val total: Int) {
