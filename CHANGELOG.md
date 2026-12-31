@@ -2,6 +2,23 @@
 
 本项目的所有重要变更都会记录在此文件，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 新增
+- CI 与覆盖率门禁：`.cnb.yml` 新增 `main.pull_request` 流水线 `pull-request-check`，PR 创建、重新打开或源分支推送时运行单测、debug 构建、ktlint 检查与 Kover 覆盖率报告 / 门槛校验，不引用密钥、不同步 GitHub；`main.push` 的 `build-and-test` 同步补齐 Kover 报告与门槛校验任务，`sync-to-github` 仍只在 `main.push` 执行；移除原有骨架文件存在性检查作业（`backup-skeleton-check` / `backup-pr-skeleton-check`）。
+- Kover 行覆盖率门槛：`app/build.gradle.kts` 为 debug 变体配置验证规则，行覆盖率不得低于 33%（当前基线 37.61%，3006 / 7992 行），低于门槛时 `koverVerifyDebug` 失败。
+
+### 变更
+- README 新增「CI 与覆盖率」章节，同步更新 `docs/ENGINEERING.md` 的 CI 命令、覆盖率门槛与基线数据（29 个测试类 / 379 项单测）；不改变业务功能，不新增运行时依赖。
+- 版本号步进到 `0.0.4`（`VERSION_NAME=0.0.4`，`VERSION_CODE=4`）。
+
+### 验证
+- 本轮已完成验证：JVM 单元测试 379 项全部通过（未新增测试、未改业务代码），`:app:testDebugUnitTest`、`:app:assembleDebug`、`:app:ktlintCheck`、`:app:koverXmlReportDebug`、`:app:koverVerifyDebug` 均成功；行覆盖率 37.61%（3006 / 7992 行）不低于 33% 门槛，并验证门槛调至 99 时 `koverVerifyDebug` 报 `Rule violated` 失败。
+- CNB 流水线实际执行结果需在下一次推送 `main` 与提 PR 后到服务端核对；本轮未改业务功能，无新增上机验收项。
+
+### 计划
+- 详情见 [TODO.md](TODO.md)。
+
 ## [0.0.3] - 2026-12-31
 
 ### 变更

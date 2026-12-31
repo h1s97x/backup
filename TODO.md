@@ -48,5 +48,15 @@
 - [x] 主题：Material You 动态取色（可选开关，设置页「外观」卡片；Android 12 以下禁用并提示，默认关闭保持暖橙主题，开启后主视觉渐变与光晕跟随系统主色）。
 - [ ] 宽屏布局与多尺寸核对：已实现宽屏（横屏 / 折叠屏展开 / 平板）下主内容列与底部导航限制最大宽度 600dp 并居中（`CONTENT_MAX_WIDTH_DP` / `contentColumnWidthDp`，`UiMetricsTest`），大字体适配已覆盖固定高度按钮与分段控件随字体缩放增高（上限 1.5 倍）；多尺寸、大字体与页面细节仍需真机 / 模拟器核对。（需真机 / 模拟器多尺寸核对，留待上机阶段。）
 - [ ] 增加 Compose UI 测试与仪器测试（导入预览、权限引导、设置持久化）。（仪器测试需模拟器 / 真机运行，当前约定不开模拟器，留待上机阶段。）
-- [x] 在 CI 中运行 `:app:testDebugUnitTest`：`.cnb.yml` 的 `build-and-test` 已通过 `ci/android.Dockerfile` 执行 `:app:testDebugUnitTest :app:assembleDebug :app:ktlintCheck`（共享库 zenkit-common 走 JitPack 坐标）；本轮推送后需核对流水线实跑结果。
+- [x] 在 CI 中运行 `:app:testDebugUnitTest`：`.cnb.yml` 的 `build-and-test` 已通过 `ci/android.Dockerfile` 执行 `:app:testDebugUnitTest :app:assembleDebug :app:ktlintCheck`（共享库 zenkit-common 走 JitPack 坐标）；本轮推送后需核对流水线实跑结果。覆盖率门槛与 PR 作业见下方「工程化与 CI：覆盖率与流水线铺设」。
 - [ ] 应用字符串资源化并补充英文等语言（当前为简体中文硬编码文案）。（涉及全量界面文案抽取与多语言校对，体量大，暂缓。）
+
+## 工程化与 CI：覆盖率与流水线铺设（2027-01-01）
+
+复核结论：Kover 插件 0.9.11 此前已接入并应用但未配置验证门槛，`.cnb.yml` 的推送作业未运行 Kover 任务且 PR 作业仅检查骨架文件存在。本轮按 scanner / browser 等仓库的既有做法补齐 CI 与覆盖率铺设，不改业务功能：
+
+- [x] `.cnb.yml` 重写：`main.push` 的 `build-and-test` 与 `main.pull_request` 的 `pull-request-check` 均运行 `:app:testDebugUnitTest`、`:app:assembleDebug`、`:app:ktlintCheck`、`:app:koverXmlReportDebug`、`:app:koverVerifyDebug`；PR 作业不引用密钥、不同步 GitHub，`sync-to-github` 仍只在 `main.push` 执行；移除原有 `backup-skeleton-check` / `backup-pr-skeleton-check`
+- [x] Kover 行覆盖率门槛：`app/build.gradle.kts` 为 debug 变体配置 `minBound(33)`（基线 37.61%，3006 / 7992 行，留约 4.6 个百分点余量），`:app:koverVerifyDebug` 纳入 CI
+- [x] README 新增「CI 与覆盖率」章节，`docs/ENGINEERING.md` 同步 CI 命令、覆盖率门槛与基线数据（29 个测试类 / 379 项单测）
+- [x] 本轮未改业务代码、未新增测试（仍为 379 项）与运行时依赖；版本 0.0.3 → 0.0.4
+- [ ] 在 CNB 服务端实际触发验证：下一次推送 `main` 的 `build-and-test`（含 Kover 报告与门槛）与 `sync-to-github`，以及向 `main` 提 PR 时的 `pull-request-check`（确认不引用密钥、不同步 GitHub，且 Docker 镜像内能正常解析并运行 Kover 0.9.11 与覆盖率门槛）

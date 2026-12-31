@@ -60,7 +60,7 @@
 ## 4. 工程与自动化
 
 - [ ] **Compose UI / 仪器测试**：在模拟器或真机运行 UI 测试，覆盖导入预览、权限引导与设置持久化（需新增测试依赖与测试代码，当前约定未开启模拟器）。
-- [ ] **CI 运行单元测试**：`.cnb.yml` 的 `build-and-test` 已通过 `ci/android.Dockerfile` 执行 `:app:testDebugUnitTest :app:assembleDebug :app:ktlintCheck`；推送后核对流水线实跑结果与本机一致（单测全部通过、ktlint 无告警）。
+- [ ] **CI 运行单元测试与覆盖率门禁**：`.cnb.yml` 的 `build-and-test`（`main.push`）与 `pull-request-check`（PR 到 `main`）均通过 `ci/android.Dockerfile` 执行 `:app:testDebugUnitTest :app:assembleDebug :app:ktlintCheck :app:koverXmlReportDebug :app:koverVerifyDebug`；PR 作业不引用密钥、不同步 GitHub，`sync-to-github` 仍只在 `main.push` 执行。推送后核对流水线实跑结果与本机一致（单测全部通过、ktlint 无告警、行覆盖率不低于 33% 门槛）。
 
 ## 5. 后续格式能力（实现前先立项）
 
