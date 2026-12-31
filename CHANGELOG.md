@@ -2,7 +2,7 @@
 
 本项目的所有重要变更都会记录在此文件，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [未发布]
+## [0.0.4] - 2027-01-01
 
 ### 新增
 - CI 与覆盖率门禁：`.cnb.yml` 新增 `main.pull_request` 流水线 `pull-request-check`，PR 创建、重新打开或源分支推送时运行单测、debug 构建、ktlint 检查与 Kover 覆盖率报告 / 门槛校验，不引用密钥、不同步 GitHub；`main.push` 的 `build-and-test` 同步补齐 Kover 报告与门槛校验任务，`sync-to-github` 仍只在 `main.push` 执行；移除原有骨架文件存在性检查作业（`backup-skeleton-check` / `backup-pr-skeleton-check`）。
