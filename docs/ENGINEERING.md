@@ -1,6 +1,6 @@
 # 工程化基线（Backup）
 
-更新于 2027-01-01。记录本仓 CI、测试、覆盖率与静态检查的现状，作为后续趋势对比的基线。
+更新于 2027-01-02。记录本仓 CI、测试、覆盖率与静态检查的现状，作为后续趋势对比的基线。
 
 构建环境：Gradle `9.8.2`、AGP `9.4.1`、Kotlin `2.4.21`、JVM `17`。
 
@@ -23,14 +23,14 @@
 
 - Gradle 缓存：声明 `gradle:/root/.gradle:copy-on-write` 数据卷。
 
-## 本地基线（2027-01-01，0.0.4）
+## 本地基线（2027-01-02，0.0.5）
 
-- `:app:testDebugUnitTest`：29 个测试类、379 项单元测试全部通过（0 失败 / 0 错误 / 0 跳过）。
-- `:app:assembleDebug`：构建成功，产物 `app/build/outputs/apk/debug/app-debug.apk`。
-- `:app:ktlintCheck`：主源码、单测源码与 Kotlin 脚本均通过，0 项告警。
+- `:app:testDebugUnitTest`：35 个测试类、474 项单元测试全部通过（0 失败 / 0 错误 / 0 跳过）。
+- `:app:assembleDebug`：构建成功，产物 `app/build/outputs/apk/debug/app-debug.apk`（`versionName=0.0.5`、`versionCode=5`，约 11.5 MB）。
+- `:app:ktlintCheck`：主源码、单测源码与 Kotlin 脚本均通过，0 项告警（本轮新增 12 个文件曾因缺少文件末尾换行被拦下，补齐后通过）。
 - `:app:koverXmlReportDebug`：生成 XML 与 HTML 报告，基线见下。
-- `:app:koverVerifyDebug`：通过行覆盖率不低于 33% 的门槛校验（已本地验证门槛调至 99 时任务报 `Rule violated: lines covered percentage is 37.612600, but expected minimum is 99` 并失败，随后恢复 33）。
-- 本地命令：`./gradlew :app:testDebugUnitTest :app:assembleDebug :app:ktlintCheck :app:koverXmlReportDebug :app:koverVerifyDebug`（本地源码联调追加 `-PzenkitCommonPath=<zenkit-common 目录>`；未运行 `gradlew --stop`）。
+- `:app:koverVerifyDebug`：通过行覆盖率不低于 33% 的门槛校验（上一轮已本地验证门槛调至 99 时任务报 `Rule violated` 并失败，随后恢复 33；本轮门槛未改动）。
+- 本地命令：`./gradlew :app:testDebugUnitTest :app:assembleDebug :app:ktlintCheck :app:koverXmlReportDebug :app:koverVerifyDebug`（本地源码联调追加 `-PzenkitCommonPath=<zenkit-common 目录>`；未运行 `gradlew --stop`，并行度受全局 `org.gradle.workers.max=2` 限制，未超过 3 路上限）。
 
 ## 覆盖率（Kover）
 
@@ -44,18 +44,19 @@
   ```
 
   报告位置：`app/build/reports/kover/htmlDebug/index.html`、`app/build/reports/kover/reportDebug.xml`（JaCoCo 兼容格式）。报告与验证任务会自动触发该构建变体的单元测试。
-- 基线（2027-01-01，`:app` debug 变体，29 个测试类 379 项 JVM 单元测试）：
+- 基线（2027-01-02，`:app` debug 变体，35 个测试类 474 项 JVM 单元测试）：
 
   | 指标 | 已覆盖 / 总数 | 覆盖率 |
   | --- | --- | --- |
-  | 行（LINE） | 3006 / 7992 | 37.61% |
-  | 指令（INSTRUCTION） | 21925 / 70446 | 31.12% |
-  | 分支（BRANCH） | 1706 / 4257 | 40.08% |
-  | 方法（METHOD） | 499 / 921 | 54.18% |
-  | 类（CLASS） | 151 / 200 | 75.50% |
+  | 行（LINE） | 3667 / 9063 | 40.46% |
+  | 指令（INSTRUCTION） | 26926 / 79539 | 33.85% |
+  | 分支（BRANCH） | 2198 / 5145 | 42.72% |
+  | 方法（METHOD） | 576 / 1043 | 55.23% |
+  | 类（CLASS） | 169 / 224 | 75.45% |
 
-- 本轮补充（2027-01-01，CI 与覆盖率铺设，379 项未新增测试）：`app/build.gradle.kts` 增加 `kover { reports { variant("debug") { verify { rule { minBound(33) } } } } }` 行覆盖率门槛；`.cnb.yml` 的 `build-and-test` 与新增 `pull-request-check` 均执行五项 Gradle 任务，PR 作业不引用密钥、不同步 GitHub，`sync-to-github` 仍仅 `main.push` 执行；移除原有骨架文件检查作业（`backup-skeleton-check` / `backup-pr-skeleton-check`）。上一轮（2026-12-31）新增 `BackupViewModelHistoryVerifyTest` 9 项、`UiMetricsTest` 2 项、宽屏 600dp 居中与 API 33+ 主题图标单色层。
-- 说明：当前只统计本地 JVM 单元测试（不含 `androidTest` / 真机插桩测试），统计范围包含 Compose UI、依赖 `Context` / `MediaStore` 的实现与 `BuildConfig` 等。行覆盖率门槛 33% 按当前 37.61% 基线设置，留出约 4.6 个百分点波动余量，用于防止覆盖率回退；剩余未覆盖行主要集中在 Compose 界面（`ui/screen` 0%、`ui/components` 0%、`ui/theme` 0%）、依赖 `Context` / `ContentResolver` / `MediaStore` 的数据层实现（`data` 29.3%，367 / 1253 行）与根包装配代码（`com/zenkit/backup` 0%，含 `MainActivity` / `BuildConfig` 等），纯 JVM 单测无法触达；纯逻辑的 `domain` 包覆盖率为 97.3%（2032 / 2089 行），`ui` 包为 66.4%（607 / 914 行）。如需继续提升需引入 Robolectric 或仪器化测试。
+- 本轮补充（2027-01-02，0.0.5 本地备份定位 + 照片 / 视频备份恢复 + 日历写回）：新增 6 个测试类共 89 项（`BackupFormatMediaTest` 28 项、`AndroidBackupGatewayMediaTest` 17 项、`MediaBackupTest` 15 项、`BackupViewModelAdditionalRestoreTest` 11 项、`CalendarRestoreTest` 9 项、`BackupTextTest` 9 项），并在既有类中补充 6 项（`BackupUiStateTest` +4 写回通道 / 进度互斥、`BackupSettingsCodecTest` +1 照片视频默认关闭与旧设置兼容、`ExportCheckpointTest` +1 媒体勾选参与续传匹配），单测由 379 项增至 474 项；行覆盖率由 37.61% 升至 40.46%（分母因新增生产代码由 7992 行增至 9063 行）。门槛仍为 33%，余量约 7.5 个百分点。上一轮（2027-01-01）为 CI 与覆盖率铺设：`minBound(33)` 门槛、`.cnb.yml` 的 `build-and-test` 与 `pull-request-check` 五项任务、移除骨架检查作业。
+- 说明：当前只统计本地 JVM 单元测试（不含 `androidTest` / 真机插桩测试），统计范围包含 Compose UI、依赖 `Context` / `MediaStore` 的实现与 `BuildConfig` 等。剩余未覆盖行主要集中在 Compose 界面（`ui/screen` 0%、`ui/components` 0%、`ui/theme` 0%）、依赖 `Context` / `ContentResolver` / `MediaStore` / `CalendarContract` 的数据层实现（`data` 28.8%，444 / 1544 行，含本轮新增的 `AndroidMediaAssetSource` / `AndroidMediaRestoreSink` / `AndroidCalendarRestorer`）与根包装配代码（`com/zenkit/backup` 0%，含 `MainActivity` / `BuildConfig` 等），纯 JVM 单测无法触达；纯逻辑的 `domain` 包覆盖率为 96.4%（2425 / 2515 行），`ui` 包为 74.4%（798 / 1072 行）。如需继续提升需引入 Robolectric 或仪器化测试。
+- 本轮未覆盖路径（如实记录）：`MediaBackup.MAX_ASSET_BYTES`（4 GB）、`MAX_TOTAL_BYTES`（64 GB）、`MAX_ASSETS`（50000）与 `BackupFormat` 的 1 GB / 4 GB / 16 MB 上限在 JVM 单测中只断言常量与判定分支，未构造真实超大文件；MediaStore / CalendarContract 的实际读写、`IS_PENDING` 公开、媒体扫描与分区存储行为全部待上机验证（见 `docs/device-verification-steps.md` 第 1.1、2.1 节）。
 
 ## 静态检查（ktlint）
 

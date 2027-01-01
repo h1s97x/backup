@@ -2,6 +2,32 @@
 
 本项目的所有重要变更都会记录在此文件，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.0.5] - 2027-01-02
+
+### 新增
+- 照片 / 视频备份：新增 `MediaBackup` / `MediaPaths` / `MediaDedupe` / `DeviceMediaItem` / `MediaAssetSource` 与 `AndroidMediaAssetSource`，从 MediaStore 图片与视频集合读取元数据，逐个文件流式计算大小与 SHA-256（64 KB 缓冲，二进制内容不进内存也不落临时文件），索引写入 `media.json`、二进制按 `media/<序号>_<清洗文件名>` 流式打包；Android 10+ 使用 `RELATIVE_PATH` 并跳过其他应用尚未写完的 `IS_PENDING` 条目，Android 8–9 由 `_data` 推导相对目录；文件名与目录做防穿越 / 防非法字符清洗，设备内容 URI 不写入备份。默认不勾选（`BackupSettings.defaultMedia=false`，旧设置无该字段时同样按关闭解码），可在首页与设置页开启。索引摘要直接转小写十六进制，与打包阶段的复核口径一致（开发期新增单测曾拦下一处「对已算好的摘要再哈希一次」的实现缺陷，修正后才通过，未影响任何已发布版本）。
+- 照片 / 视频恢复：`BackupFormat.streamMediaAssets` 单次流式遍历归档，先与校验时的索引逐项比对，再逐个文件写回并复核大小与 SHA-256；`AndroidMediaRestoreSink` 在 Android 10+ 以 `IS_PENDING=1` 插入、写完置 0 公开（无需存储写入权限），Android 8–9 写公共目录并通知媒体扫描（需 `WRITE_EXTERNAL_STORAGE`），失败或取消删除半成品；同名 + 同大小 + 同目录视为已存在并跳过，同名但内容不同则另起文件名，绝不覆盖本机照片；支持进度上报与取消（未处理条目不计为失败），沿用导入时输入的密码支持加密备份。
+- 日历事件写回：新增 `WRITE_CALENDAR` 权限与 `CalendarRestoreSink` / `CalendarRestore` / `AndroidCalendarRestorer`，优先写入与备份同名的可写日历，无同名日历时退到本机第一个可写日历，只读日历不被选中；本机没有任何可写日历时明确失败并提示先创建 / 登录日历账号，不伪造账号、不做系统级 hack；按「日历 + 标题 + 起止时间 + 全天标记」判重跳过，重复执行不产生重复事件；重复事件按系统要求用 `RRULE` + `DURATION`，全天事件按 UTC 处理。
+- 独立写回通道与界面告知：导入页展示「可写回本机」范围、缺权限提示与按通道的新增 / 跳过 / 失败汇总，写回按任务执行、显示进度并可取消，与联系人恢复 / 重新校验 / 解锁 / 回滚互斥；短信与通话记录明确标注「仅导出，暂不支持恢复」并给出原因（写回短信需成为系统默认短信应用，写回通话记录需系统级 `WRITE_CALL_LOG` 权限，普通应用无法取得）。
+- 归档格式 v2：勾选照片 / 视频且确有条目时 `formatVersion=2`，新增 `media.json` 索引与 `media/` 二进制条目并全部纳入 `manifest.json` 与 `checksums.sha256` 交叉校验；不含照片 / 视频的备份仍为 v1，与旧版本完全兼容，`MAX_SUPPORTED_FORMAT_VERSION=2`，更高版本提示升级应用。新增安全上限：`media.json` 索引 16 MB、单个照片 / 视频 4 GB、一次备份照片 / 视频总量 64 GB、最多 50000 个条目。
+- 照片 / 视频续传：媒体索引纳入导出检查点（`ExportCheckpoint.selection.media` 与 `resume-<id>-media.tmp`），续传时校验数量与 SHA-256 后复用，不重新遍历相册；索引与设备条目数不一致时拒绝复用并提示重新备份；索引构建中途取消时整体丢弃本次索引，避免生成缺照片的备份。
+- 单元测试：新增 `BackupFormatMediaTest`（28 项）、`AndroidBackupGatewayMediaTest`（17 项）、`MediaBackupTest`（15 项）、`BackupViewModelAdditionalRestoreTest`（11 项）、`CalendarRestoreTest`（9 项）、`BackupTextTest`（9 项），并在 `BackupUiStateTest`（+4）、`BackupSettingsCodecTest`（+1）、`ExportCheckpointTest`（+1）补充写回通道、默认关闭与旧版兼容用例；单测由 379 项增至 **474 项**（35 个测试类）。
+
+### 变更
+- **定位调整为「本地备份」**：README 标题与简介、CHANGELOG、界面文案与验收文档统一去掉「换机 / 迁移」表述（`app_name` 已为「本地备份」）；README 新增「能备份什么、能恢复什么」对照表，如实写明可备份 / 可恢复范围与不可恢复项及原因。应用不做设备间迁移、不上传云端、不代替系统短信 / 通话记录应用，也不为写回短信 / 通话记录绕过权限限制。
+- 权限清单新增 `WRITE_CALENDAR`、`READ_MEDIA_IMAGES`、`READ_MEDIA_VIDEO`、`READ_EXTERNAL_STORAGE`（`maxSdkVersion=32`）、`WRITE_EXTERNAL_STORAGE`（`maxSdkVersion=28`）；权限引导按系统版本细分照片 / 视频读取权限与日历写回权限，仍不声明 `INTERNET`。
+- 备份任务阶段新增「读取照片 / 视频」，进度分数与阶段文案同步更新；`DataType` 新增 `MEDIA`（`restorable=true`）与 `exportOnlyReason`，`BackupPermissions.forRestore` 按 SDK 拆分媒体写回权限。
+- README / `docs/ENGINEERING.md` 同步 0.0.5 基线：35 个测试类 / 474 项单测，行覆盖率 **40.46%**（3667 / 9063）、指令 33.85%、分支 42.72%、方法 55.23%、类 75.45%；Kover 行覆盖率门槛保持 **33%** 不变（余量约 7.5 个百分点）。`docs/device-verification-steps.md` 新增第 1.1（照片 / 视频备份）与 2.1（日历与照片视频写回）验收小节，`docs/emulator-verification.md` 保留 0.1.0 历史原文并加注定位变更说明、补充第 7 节待验证项。
+- 版本号步进到 `0.0.5`（`VERSION_NAME=0.0.5`，`VERSION_CODE=5`），只改 `gradle.properties`，不动包名与共享库坐标。
+
+### 验证
+- 本轮已完成验证：JVM 单元测试 **474 项全部通过**（0 失败 / 0 错误 / 0 跳过）；`:app:testDebugUnitTest`、`:app:assembleDebug`、`:app:ktlintCheck`、`:app:koverXmlReportDebug`、`:app:koverVerifyDebug` 全部成功（`BUILD SUCCESSFUL`），行覆盖率 40.46% 不低于 33% 门槛；APK 产物 `app/build/outputs/apk/debug/app-debug.apk`（`versionName=0.0.5`、`versionCode=5`，约 11.5 MB）。ktlint 首轮曾拦下 12 个新增文件缺少末尾换行，补齐后 0 告警。
+- **未上机验证**：本轮未开模拟器、未上真机。MediaStore 读取与写回（`IS_PENDING` 公开、媒体扫描、分区存储与 Android 8–9 公共目录）、CalendarContract 实际写入与日历选择、写回通道交互与互斥提示、续传复用索引、超大文件安全上限（4 GB / 64 GB / 50000 个，JVM 单测只断言常量与判定分支）、大备份内存与临时文件清理，全部待按 `docs/device-verification-steps.md` 第 1.1、2.1 节逐项验收。
+- CNB 流水线实跑结果需在推送 `main` 后到服务端核对。
+
+### 计划
+- 详情见 [TODO.md](TODO.md)。
+
 ## [0.0.4] - 2027-01-01
 
 ### 新增
