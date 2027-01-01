@@ -19,6 +19,7 @@ object BackupSettingsCodec {
             "defaultSms" to settings.defaultSms,
             "defaultCallLogs" to settings.defaultCallLogs,
             "defaultCalendar" to settings.defaultCalendar,
+            "defaultMedia" to settings.defaultMedia,
             "dynamicColor" to settings.dynamicColor,
         ),
     )
@@ -34,6 +35,8 @@ object BackupSettingsCodec {
             defaultSms = obj.bool("defaultSms", true),
             defaultCallLogs = obj.bool("defaultCallLogs", true),
             defaultCalendar = obj.bool("defaultCalendar", true),
+            // 旧版本设置 JSON 没有该字段，缺省不勾选照片 / 视频（体积可能很大）
+            defaultMedia = obj.bool("defaultMedia", false),
             // 旧版本设置 JSON 没有该字段，缺省关闭动态取色
             dynamicColor = obj.bool("dynamicColor", false),
         )

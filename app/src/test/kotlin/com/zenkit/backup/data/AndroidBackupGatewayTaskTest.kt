@@ -315,7 +315,7 @@ class AndroidBackupGatewayTaskTest {
             assertTrue(result is ExportResult.Success, result.toString())
             val info = (result as ExportResult.Success).info
             assertEquals(BackupCounts(2, 1, 1, 1), info.counts)
-            assertEquals(DataType.entries, info.files.map { it.type })
+            assertEquals(DataType.entries.filter { it != DataType.MEDIA }, info.files.map { it.type })
             assertTrue(info.files.all { it.sha256.length == 64 && it.bytes > 0L })
             assertEquals(4, info.verification.entries.size)
             assertEquals(info.sizeBytes, info.verification.sizeBytes)

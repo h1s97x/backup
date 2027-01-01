@@ -1,5 +1,6 @@
 package com.zenkit.backup.data
 
+import com.zenkit.backup.domain.AdditionalRestoreResult
 import com.zenkit.backup.domain.BackupArchiveBuildRequest
 import com.zenkit.backup.domain.BackupCrypto
 import com.zenkit.backup.domain.BackupFiles
@@ -10,6 +11,8 @@ import com.zenkit.backup.domain.BackupPermissions
 import com.zenkit.backup.domain.BackupSelection
 import com.zenkit.backup.domain.BackupTask
 import com.zenkit.backup.domain.CalendarEventRecord
+import com.zenkit.backup.domain.CalendarRestore
+import com.zenkit.backup.domain.CalendarRestoreSink
 import com.zenkit.backup.domain.CallLogRecord
 import com.zenkit.backup.domain.ContactRecord
 import com.zenkit.backup.domain.DataType
@@ -23,6 +26,12 @@ import com.zenkit.backup.domain.ExportStageEntry
 import com.zenkit.backup.domain.HistoryEntry
 import com.zenkit.backup.domain.InspectOutcome
 import com.zenkit.backup.domain.InspectResult
+import com.zenkit.backup.domain.MediaAssetSource
+import com.zenkit.backup.domain.MediaBackup
+import com.zenkit.backup.domain.MediaIndexOutcome
+import com.zenkit.backup.domain.MediaRecord
+import com.zenkit.backup.domain.MediaRestoreSink
+import com.zenkit.backup.domain.MediaStreamOutcome
 import com.zenkit.backup.domain.PreparedEntry
 import com.zenkit.backup.domain.RestoreJournal
 import com.zenkit.backup.domain.RestoreOptions
@@ -55,10 +64,24 @@ class AndroidBackupGateway(
     private val spoolDir: File = File(System.getProperty("java.io.tmpdir") ?: "."),
     private val checkpointStore: ExportCheckpointStore? = null,
     private val restoreTaskStore: RestoreTaskStore? = null,
+    /** 照片 / 视频二进制来源；为 null 时不支持备份照片 / 视频。 */
+    private val mediaSource: MediaAssetSource? = null,
+    /** 日历事件写回目标；为 null 时不支持恢复日历事件。 */
+    private val calendarSink: CalendarRestoreSink? = null,
+    /** 照片 / 视频写回目标；为 null 时不支持恢复照片 / 视频。 */
+    private val mediaRestoreSink: MediaRestoreSink? = null,
 ) : BackupGateway {
 
+    /** 本机 API 级别只取一次：媒体权限按版本区分，避免每次判权都查询设备信息。 */
+    private val sdkInt: Int by lazy { runCatching { source.deviceInfo().sdkInt }.getOrDefault(0) }
+
+    override fun deviceSdkInt(): Int = sdkInt
+
     override fun isPermissionGranted(type: DataType): Boolean =
-        BackupPermissions.forType(type).all(permissionChecker::isGranted)
+        BackupPermissions.forType(type, sdkInt).all(permissionChecker::isGranted)
+
+    override fun isRestorePermissionGranted(type: DataType): Boolean =
+        BackupPermissions.forRestore(type, sdkInt).all(permissionChecker::isGranted)
 
     override suspend fun export(
         selection: BackupSelection,
@@ -131,6 +154,9 @@ class AndroidBackupGateway(
             val error = BackupCrypto.validatePassword(password)
             if (error != null) return ExportResult.Failure(error)
         }
+        if (selection.media && mediaSource == null) {
+            return ExportResult.Failure("当前环境不支持备份照片 / 视频")
+        }
         for (type in DataType.entries) {
             if (selection.isSelected(type) && !isPermissionGranted(type)) {
                 return ExportResult.Failure("缺少「${permissionLabel(type)}」所需权限，请先在权限引导中完成授权")
@@ -178,12 +204,13 @@ class AndroidBackupGateway(
         var sms: List<SmsRecord> = emptyList()
         var callLogs: List<CallLogRecord> = emptyList()
         var events: List<CalendarEventRecord> = emptyList()
+        var media: List<MediaRecord> = emptyList()
         try {
             for (type in DataType.entries) {
                 if (!selection.isSelected(type)) continue
                 val reused = reusable[type]
                 val reusedFile = if (reused != null && store != null) store.resolve(reused) else null
-                if (reused != null && reusedFile != null) {
+                if (reused != null && reusedFile != null && acceptReused(type, reusedFile, reused.count) { media = it }) {
                     prepared[type] = PreparedEntry(type, reusedFile, reused.bytes, reused.sha256, reused.count)
                     continue
                 }
@@ -198,8 +225,30 @@ class AndroidBackupGateway(
                     DataType.SMS -> sms = source.readSms()
                     DataType.CALL_LOGS -> callLogs = source.readCallLogs()
                     DataType.CALENDAR -> events = source.readCalendarEvents()
+                    DataType.MEDIA -> {
+                        val assetSource = mediaSource ?: throw IOException("当前环境不支持备份照片 / 视频")
+                        val outcome = MediaBackup.buildIndex(
+                            items = assetSource.list(),
+                            open = assetSource::openItem,
+                            onProgress = { done, total ->
+                                // 照片 / 视频可能很多，按步长上报阶段内进度，避免逐条刷新任务。
+                                if (done == total || done % MEDIA_PROGRESS_STEP == 0) {
+                                    task = task.withStage(type.key) {
+                                        it.copy(count = done, detail = "已读取 $done / $total")
+                                    }
+                                    onTaskUpdate(task)
+                                }
+                            },
+                            isCancelled = isCancelled,
+                        )
+                        when (outcome) {
+                            is MediaIndexOutcome.Success -> media = outcome.records
+                            is MediaIndexOutcome.Cancelled -> return cancelExport(store, checkpoint, task, onTaskUpdate)
+                            is MediaIndexOutcome.Failure -> return failExport(store, checkpoint, task, onTaskUpdate, outcome.message)
+                        }
+                    }
                 }
-                val payload = BackupPayload(contacts, sms, callLogs, events)
+                val payload = BackupPayload(contacts, sms, callLogs, events, media)
                 var count = payload.count(type)
                 var bytes = 0L
                 if (store != null) {
@@ -218,8 +267,10 @@ class AndroidBackupGateway(
                     )
                     store.save(checkpoint)
                 }
+                // 照片 / 视频阶段展示的是设备原始体积，而不是索引 JSON 的体积。
+                if (type == DataType.MEDIA) bytes = media.sumOf { it.sizeBytes }
                 task = task.withStage(type.key) {
-                    it.copy(status = TaskStageStatus.DONE, count = count, bytes = bytes)
+                    it.copy(status = TaskStageStatus.DONE, count = count, bytes = bytes, detail = "")
                 }
                 onTaskUpdate(task)
             }
@@ -230,13 +281,20 @@ class AndroidBackupGateway(
             task = task.withStage(BackupTask.STAGE_PACKING) { it.copy(status = TaskStageStatus.RUNNING) }
             onTaskUpdate(task)
             val createdAt = now()
-            val payload = BackupPayload(contacts = contacts, sms = sms, callLogs = callLogs, calendarEvents = events)
+            val payload = BackupPayload(
+                contacts = contacts,
+                sms = sms,
+                callLogs = callLogs,
+                calendarEvents = events,
+                media = media,
+            )
             val request = BackupArchiveBuildRequest(
                 payload = payload,
                 selection = selection,
                 appVersion = appVersion,
                 createdAt = createdAt,
                 device = source.deviceInfo(),
+                mediaSource = mediaSource,
             )
             onProgress(ExportStage.SAVING)
             task = task.withStage(BackupTask.STAGE_SAVING) { it.copy(status = TaskStageStatus.RUNNING) }
@@ -312,10 +370,22 @@ class AndroidBackupGateway(
         DataType.SMS -> ExportStage.READING_SMS
         DataType.CALL_LOGS -> ExportStage.READING_CALL_LOGS
         DataType.CALENDAR -> ExportStage.READING_CALENDAR
+        DataType.MEDIA -> ExportStage.READING_MEDIA
     }
 
     /** 续传暂存文件名：与检查点的创建时间绑定，保证同一次任务重跑时落到同一个文件。 */
     private fun resumeFileName(createdAt: Long, type: DataType): String = "resume-$createdAt-${type.key}.tmp"
+
+    /**
+     * 复用续传条目前的额外校验：照片 / 视频暂存的是索引 JSON，必须能解出与记录条数一致的索引，
+     * 否则放弃复用、重新读取设备；设备内容是否变化由打包阶段的大小与 SHA-256 复核兜底。
+     */
+    private fun acceptReused(type: DataType, file: File, count: Int, onMedia: (List<MediaRecord>) -> Unit): Boolean {
+        if (type != DataType.MEDIA) return true
+        val decoded = runCatching { BackupFormat.decodeMediaIndex(file.readBytes()) }.getOrDefault(emptyList())
+        onMedia(decoded)
+        return decoded.size == count
+    }
 
     override suspend fun listHistory(): List<HistoryEntry> = withContext(Dispatchers.IO) {
         val metas = try {
@@ -556,10 +626,93 @@ class AndroidBackupGateway(
         }
     }
 
+    override suspend fun restoreAdditional(
+        payload: BackupPayload,
+        backupId: String,
+        password: String?,
+        onProgress: (done: Int, total: Int) -> Unit,
+        isCancelled: () -> Boolean,
+    ): AdditionalRestoreResult = withContext(Dispatchers.IO) {
+        val calendar = restoreCalendar(payload.calendarEvents, onProgress, isCancelled)
+        // 日历写回被取消时不再继续写照片 / 视频，保持「取消即停」的语义。
+        if (calendar?.cancelled == true) return@withContext AdditionalRestoreResult(calendar = calendar)
+        val media = restoreMedia(payload.media, backupId, password, onProgress, isCancelled)
+        AdditionalRestoreResult(calendar = calendar, media = media)
+    }
+
+    private fun restoreCalendar(
+        events: List<CalendarEventRecord>,
+        onProgress: (done: Int, total: Int) -> Unit,
+        isCancelled: () -> Boolean,
+    ): RestoreSummary? {
+        if (events.isEmpty()) return null
+        val total = events.size
+        val sink = calendarSink
+            ?: return RestoreSummary(total, 0, total, listOf("当前环境不支持写回日历事件"))
+        if (!isRestorePermissionGranted(DataType.CALENDAR)) {
+            return RestoreSummary(total, 0, total, listOf("缺少日历读写权限"))
+        }
+        return try {
+            CalendarRestore.restore(events, sink, onProgress, isCancelled)
+        } catch (_: SecurityException) {
+            RestoreSummary(total, 0, total, listOf("缺少日历读写权限"))
+        } catch (e: Exception) {
+            RestoreSummary(total, 0, total, listOf("恢复日历事件失败：${e.message ?: "未知错误"}"))
+        }
+    }
+
+    private fun restoreMedia(
+        records: List<MediaRecord>,
+        backupId: String,
+        password: String?,
+        onProgress: (done: Int, total: Int) -> Unit,
+        isCancelled: () -> Boolean,
+    ): RestoreSummary? {
+        if (records.isEmpty()) return null
+        val total = records.size
+        val sink = mediaRestoreSink
+            ?: return RestoreSummary(total, 0, total, listOf("当前环境不支持写回照片 / 视频"))
+        if (!isRestorePermissionGranted(DataType.MEDIA)) {
+            return RestoreSummary(total, 0, total, listOf("缺少照片 / 视频所需权限"))
+        }
+        if (backupId.isBlank()) {
+            return RestoreSummary(total, 0, total, listOf("缺少备份文件位置，无法读取照片 / 视频内容"))
+        }
+        val opened = try {
+            fileStore.openBackup(backupId)
+        } catch (_: SecurityException) {
+            return RestoreSummary(total, 0, total, listOf("没有读取该备份文件的权限"))
+        } catch (e: Exception) {
+            return RestoreSummary(total, 0, total, listOf("无法读取备份文件：${e.message ?: "未知错误"}"))
+        } ?: return RestoreSummary(total, 0, total, listOf("备份文件已不存在，无法恢复照片 / 视频"))
+        return opened.stream.use { stream ->
+            val outcome = BackupFormat.streamMediaAssets(
+                stream = stream,
+                sizeBytes = opened.sizeBytes,
+                password = password,
+                expected = records,
+                sink = sink,
+                onProgress = onProgress,
+                isCancelled = isCancelled,
+            )
+            when (outcome) {
+                is MediaStreamOutcome.Done -> outcome.summary
+                is MediaStreamOutcome.Failure -> RestoreSummary(total, 0, total, listOf(outcome.message))
+                MediaStreamOutcome.NeedsPassword -> RestoreSummary(total, 0, total, listOf(BackupCrypto.MESSAGE_WRONG_PASSWORD))
+            }
+        }
+    }
+
     private fun permissionLabel(type: DataType): String = when (type) {
         DataType.CONTACTS -> "通讯录"
         DataType.SMS -> "短信"
         DataType.CALL_LOGS -> "通话记录"
         DataType.CALENDAR -> "日历事件"
+        DataType.MEDIA -> "照片 / 视频"
+    }
+
+    private companion object {
+        /** 照片 / 视频读取阶段的任务刷新步长（条），避免逐条刷新界面。 */
+        const val MEDIA_PROGRESS_STEP = 32
     }
 }

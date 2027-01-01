@@ -1,12 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 纯本地离线备份：不声明 INTERNET 与存储权限，仅按需申请下列读取/写入权限 -->
+    <!-- 纯本地离线备份：不声明 INTERNET 权限，仅按需申请下列读取/写入权限 -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.WRITE_CONTACTS" />
     <uses-permission android:name="android.permission.READ_SMS" />
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
     <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <!-- 日历事件写回（恢复）需要 WRITE_CALENDAR -->
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <!-- 照片 / 视频：Android 13+ 用细分媒体权限，Android 12 及以下用 READ_EXTERNAL_STORAGE -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <!-- Android 9 及以下写回公共媒体目录需要旧存储写入权限；Android 10+ 走 MediaStore 分区存储，无需该权限 -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
     <application
         android:name=".BackupApplication"

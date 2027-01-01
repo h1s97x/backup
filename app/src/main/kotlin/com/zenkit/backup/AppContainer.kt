@@ -3,8 +3,11 @@ package com.zenkit.backup
 import android.content.Context
 import com.zenkit.backup.data.AndroidBackupFileStore
 import com.zenkit.backup.data.AndroidBackupGateway
+import com.zenkit.backup.data.AndroidCalendarRestorer
 import com.zenkit.backup.data.AndroidContactRestorer
 import com.zenkit.backup.data.AndroidDeviceDataSource
+import com.zenkit.backup.data.AndroidMediaAssetSource
+import com.zenkit.backup.data.AndroidMediaRestoreSink
 import com.zenkit.backup.data.AndroidPermissionChecker
 import com.zenkit.backup.data.FileExportCheckpointStore
 import com.zenkit.backup.data.PreferencesRestoreTaskStore
@@ -37,6 +40,9 @@ class AppContainer(context: Context) {
             spoolDir = spoolDir,
             checkpointStore = FileExportCheckpointStore(spoolDir, keyValueStore),
             restoreTaskStore = PreferencesRestoreTaskStore(keyValueStore),
+            mediaSource = AndroidMediaAssetSource(appContext),
+            calendarSink = AndroidCalendarRestorer(appContext),
+            mediaRestoreSink = AndroidMediaRestoreSink(appContext),
         )
     }
 

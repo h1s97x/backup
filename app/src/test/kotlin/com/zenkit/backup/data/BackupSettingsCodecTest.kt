@@ -55,6 +55,29 @@ class BackupSettingsCodecTest {
     }
 
     @Test
+    fun defaultMediaIsOffAndLegacySettingsStayOff() {
+        assertFalse(BackupSettings().defaultMedia)
+        assertFalse(BackupSettings().defaultSelection().media)
+        // 0.0.4 及更早写入的设置没有 defaultMedia 字段，升级后默认不勾选照片 / 视频。
+        val legacy = BackupSettingsCodec.decode("""{"version":1,"theme":"DARK","defaultCalendar":true}""")
+        assertFalse(legacy.defaultMedia)
+        assertFalse(legacy.defaultSelection().media)
+        assertTrue(BackupSettingsCodec.encode(legacy).contains("\"version\":1"))
+
+        val kv = FakeKeyValueStore()
+        val store = PreferencesSettingsStore(kv)
+        val custom = BackupSettings(defaultMedia = true)
+        store.save(custom)
+        assertTrue(store.load().defaultMedia)
+        assertTrue(store.load().defaultSelection().media)
+        assertTrue(BackupSettingsCodec.encode(custom).contains("\"defaultMedia\":true"))
+        assertEquals(custom, BackupSettingsCodec.decode(BackupSettingsCodec.encode(custom)))
+
+        kv.map[PreferencesSettingsStore.KEY] = """{"version":1,"theme":"LIGHT","defaultMedia":"yes"}"""
+        assertFalse(store.load().defaultMedia)
+    }
+
+    @Test
     fun roundTripThroughPreferencesStore() {
         val kv = FakeKeyValueStore()
         val store = PreferencesSettingsStore(kv)
