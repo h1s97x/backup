@@ -64,7 +64,7 @@ class VCardCodecTest {
 
     @Test
     fun longChineseNoteIsFoldedWithin75Utf8BytesAndParsesBack() {
-        val note = "备份换机测试长文本：".repeat(12) + "😀中文结尾"
+        val note = "本地备份测试长文本：".repeat(12) + "😀中文结尾"
         val contact = ContactRecord(displayName = "长备注", note = note)
         val text = VCardCodec.encode(listOf(contact))
         val physicalLines = text.split("\r\n")

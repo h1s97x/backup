@@ -10,7 +10,7 @@ class MiniJsonTest {
     @Test
     fun roundTripNestedStructureWithChineseAndEscapes() {
         val source = linkedMapOf<String, Any?>(
-            "name" to "备份换机 · \"测试\"\n第二行\\反斜杠\t制表",
+            "name" to "本地备份 · \"测试\"\n第二行\\反斜杠\t制表",
             "count" to 42L,
             "ratio" to 1.5,
             "enabled" to true,
