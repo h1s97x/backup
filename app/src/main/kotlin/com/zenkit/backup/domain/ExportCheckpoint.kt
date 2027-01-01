@@ -104,6 +104,7 @@ object ExportCheckpointCodec {
                 "sms" to checkpoint.selection.sms,
                 "callLogs" to checkpoint.selection.callLogs,
                 "calendar" to checkpoint.selection.calendar,
+                "media" to checkpoint.selection.media,
             ),
             "entries" to DataType.entries.mapNotNull { checkpoint.entries[it] }.map { entry ->
                 linkedMapOf(
@@ -128,6 +129,8 @@ object ExportCheckpointCodec {
             sms = selectionObj.bool("sms", true),
             callLogs = selectionObj.bool("callLogs", true),
             calendar = selectionObj.bool("calendar", true),
+            // 旧检查点没有 media 键：按默认「不勾选照片 / 视频」解码，保持向后兼容。
+            media = selectionObj.bool("media", false),
         )
         val entries = LinkedHashMap<DataType, ExportStageEntry>()
         for (item in obj.objects("entries")) {

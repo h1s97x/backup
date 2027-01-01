@@ -93,6 +93,7 @@ data class BackupTask(
             DataType.SMS -> "读取短信"
             DataType.CALL_LOGS -> "读取通话记录"
             DataType.CALENDAR -> "读取日历事件"
+            DataType.MEDIA -> "读取照片 / 视频"
         }
 
         /** 按勾选项生成导出任务阶段：每类选中数据一个读取阶段，另有打包与保存。 */

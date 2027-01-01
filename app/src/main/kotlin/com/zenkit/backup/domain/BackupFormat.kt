@@ -50,17 +50,39 @@ sealed interface InspectOutcome {
     data object NeedsPassword : InspectOutcome
 }
 
+/** 照片 / 视频流式写回的结果。 */
+sealed interface MediaStreamOutcome {
+    data class Done(val summary: RestoreSummary) : MediaStreamOutcome
+    data class Failure(val message: String) : MediaStreamOutcome
+
+    /** 备份已加密，需要用户输入密码。 */
+    data object NeedsPassword : MediaStreamOutcome
+}
+
 /**
  * .zenkitbak 归档格式（ZIP 容器）：
  * manifest.json（清单与统计）+ checksums.sha256（文件级校验）+ 可选载荷
- * contacts.vcf / sms.json / call_logs.json / calendar.json。
+ * contacts.vcf / sms.json / call_logs.json / calendar.json / media.json。
+ *
+ * v1 只含文本载荷；勾选照片 / 视频时写为 v2：额外包含 `media/` 目录下的二进制文件，
+ * 由 media.json 索引声明每个文件的路径、大小与 SHA-256。v1 备份继续按原方式读写。
  *
  * 写入与读取均采用流式处理：写入时各载荷条目先流式生成到临时文件并计算大小 / SHA-256，
- * 再流式打包到目标输出；校验时逐条目流式展开到临时目录，不把整个归档读入内存。
+ * 再流式打包到目标输出；校验时文本条目逐条目流式展开到临时目录，照片 / 视频只流式计算
+ * 校验值不落盘，不把整个归档读入内存。
  */
 object BackupFormat {
     const val FORMAT = "zenkitbak"
+
+    /** 纯文本载荷（联系人 / 短信 / 通话记录 / 日历）的格式版本。 */
     const val FORMAT_VERSION = 1
+
+    /** 含照片 / 视频二进制载荷的格式版本。 */
+    const val MEDIA_FORMAT_VERSION = 2
+
+    /** 本版本可读取的最高格式版本。 */
+    const val MAX_SUPPORTED_FORMAT_VERSION = MEDIA_FORMAT_VERSION
+
     const val APP_ID = "com.zenkit.backup"
     const val MANIFEST_ENTRY = "manifest.json"
     const val CHECKSUMS_ENTRY = "checksums.sha256"
@@ -68,14 +90,19 @@ object BackupFormat {
     const val SMS_ENTRY = "sms.json"
     const val CALL_LOGS_ENTRY = "call_logs.json"
     const val CALENDAR_ENTRY = "calendar.json"
+    const val MEDIA_ENTRY = "media.json"
+    const val MEDIA_DIR = MediaPaths.DIR
     const val MAX_HISTORY_MANIFEST_BYTES = 512 * 1024
     const val MAX_CHECKSUMS_BYTES = 4 * 1024 * 1024
 
     /** 单个解压条目的安全上限（防压缩炸弹），不再沿用旧的 16 MB 限制。 */
     const val MAX_ENTRY_BYTES = 1L * 1024 * 1024 * 1024
 
-    /** 一次校验中所有条目解压后的总体积安全上限。 */
+    /** 一次校验中所有文本条目解压后的总体积安全上限。 */
     const val MAX_UNCOMPRESSED_BYTES = 4L * 1024 * 1024 * 1024
+
+    /** media.json 索引的安全上限（只含元数据，不含二进制内容）。 */
+    const val MAX_MEDIA_INDEX_BYTES = 16L * 1024 * 1024
 
     private const val HEX = "0123456789abcdef"
     private const val BUFFER_SIZE = 64 * 1024
@@ -85,6 +112,7 @@ object BackupFormat {
         SMS_ENTRY to DataType.SMS,
         CALL_LOGS_ENTRY to DataType.CALL_LOGS,
         CALENDAR_ENTRY to DataType.CALENDAR,
+        MEDIA_ENTRY to DataType.MEDIA,
     )
 
     fun entryName(type: DataType): String = when (type) {
@@ -92,6 +120,7 @@ object BackupFormat {
         DataType.SMS -> SMS_ENTRY
         DataType.CALL_LOGS -> CALL_LOGS_ENTRY
         DataType.CALENDAR -> CALENDAR_ENTRY
+        DataType.MEDIA -> MEDIA_ENTRY
     }
 
     fun sha256Hex(bytes: ByteArray): String =
@@ -110,6 +139,7 @@ object BackupFormat {
         sms = if (selection.isSelected(DataType.SMS)) payload.sms.size else 0,
         callLogs = if (selection.isSelected(DataType.CALL_LOGS)) payload.callLogs.size else 0,
         calendarEvents = if (selection.isSelected(DataType.CALENDAR)) payload.calendarEvents.size else 0,
+        media = if (selection.isSelected(DataType.MEDIA)) payload.media.size else 0,
     )
 
     fun encodeContacts(contacts: List<ContactRecord>): ByteArray =
@@ -123,6 +153,55 @@ object BackupFormat {
 
     fun encodeCalendarEvents(list: List<CalendarEventRecord>): ByteArray =
         MiniJson.stringify(list.map(::calendarRow)).toByteArray(Charsets.UTF_8)
+
+    /** media.json：照片 / 视频索引（只含元数据，二进制内容在 `media/` 目录下）。 */
+    fun encodeMediaIndex(list: List<MediaRecord>): ByteArray =
+        MiniJson.stringify(list.map(::mediaRow)).toByteArray(Charsets.UTF_8)
+
+    private fun mediaRow(it: MediaRecord): Map<String, Any?> = linkedMapOf(
+        "path" to it.path,
+        "name" to it.displayName,
+        "kind" to it.kind,
+        "mime" to it.mimeType,
+        "bytes" to it.sizeBytes,
+        "sha256" to it.sha256,
+        "relativePath" to it.relativePath,
+        "dateModified" to it.dateModifiedMillis,
+        "width" to it.width,
+        "height" to it.height,
+        "duration" to it.durationMillis,
+    )
+
+    fun decodeMediaIndex(bytes: ByteArray): List<MediaRecord> {
+        val array = MiniJson.parse(bytes.toString(Charsets.UTF_8)) as? List<*>
+            ?: throw IllegalArgumentException("照片 / 视频索引不是数组")
+        return array.map { row ->
+            val map = row as? Map<*, *> ?: throw IllegalArgumentException("照片 / 视频索引条目格式无效")
+
+            @Suppress("UNCHECKED_CAST")
+            val obj = map as Map<String, Any?>
+            val path = obj.str("path")
+            val name = obj.str("name")
+            val sha = obj.str("sha256").lowercase(Locale.ROOT)
+            val size = obj.long("bytes", -1L)
+            if (!MediaPaths.isAssetPath(path) || name.isBlank() || size < 0 || !isSha256Hex(sha)) {
+                throw IllegalArgumentException("照片 / 视频索引条目无效：$path")
+            }
+            MediaRecord(
+                path = path,
+                displayName = name,
+                kind = obj.str("kind").ifBlank { MediaKind.IMAGE },
+                mimeType = obj.str("mime"),
+                sizeBytes = size,
+                sha256 = sha,
+                relativePath = MediaPaths.sanitizeRelativePath(obj.str("relativePath")),
+                dateModifiedMillis = obj.long("dateModified"),
+                width = obj.int("width"),
+                height = obj.int("height"),
+                durationMillis = obj.long("duration"),
+            )
+        }
+    }
 
     private fun smsRow(it: SmsRecord): Map<String, Any?> = linkedMapOf(
         "address" to it.address,
@@ -234,6 +313,7 @@ object BackupFormat {
                 "sms" to manifest.counts.sms,
                 "callLogs" to manifest.counts.callLogs,
                 "calendarEvents" to manifest.counts.calendarEvents,
+                "media" to manifest.counts.media,
                 "total" to manifest.counts.total,
             ),
             "files" to manifest.files.map { file ->
@@ -268,6 +348,7 @@ object BackupFormat {
             sms = countsObj.int("sms", 0).coerceAtLeast(0),
             callLogs = countsObj.int("callLogs", 0).coerceAtLeast(0),
             calendarEvents = countsObj.int("calendarEvents", 0).coerceAtLeast(0),
+            media = countsObj.int("media", 0).coerceAtLeast(0),
         )
         val deviceObj = root.obj("device") ?: emptyMap()
         val format = root.str("format")
@@ -328,6 +409,16 @@ object BackupFormat {
             if (error != null) throw IllegalArgumentException(error)
         }
         val payload = request.payload
+        val mediaRecords = if (request.selection.isSelected(DataType.MEDIA)) payload.media else emptyList()
+        val mediaSource = request.mediaSource
+        if (mediaRecords.isNotEmpty() && mediaSource == null) {
+            throw IllegalArgumentException("缺少照片 / 视频内容来源，无法写入备份")
+        }
+        for (record in mediaRecords) {
+            if (!MediaPaths.isAssetPath(record.path)) {
+                throw IllegalArgumentException("非法的照片 / 视频归档路径：${record.path}")
+            }
+        }
         val dir = preparedSpoolDir(spoolDir)
         val entries = LinkedHashMap<String, PreparedEntry>()
         val owned = mutableListOf<File>()
@@ -356,10 +447,11 @@ object BackupFormat {
                 sms = entries[SMS_ENTRY]?.count ?: 0,
                 callLogs = entries[CALL_LOGS_ENTRY]?.count ?: 0,
                 calendarEvents = entries[CALENDAR_ENTRY]?.count ?: 0,
+                media = entries[MEDIA_ENTRY]?.count ?: 0,
             )
             val manifest = BackupManifest(
                 format = FORMAT,
-                formatVersion = FORMAT_VERSION,
+                formatVersion = if (mediaRecords.isEmpty()) FORMAT_VERSION else MEDIA_FORMAT_VERSION,
                 app = APP_ID,
                 appVersion = request.appVersion,
                 createdAt = request.createdAt,
@@ -372,6 +464,9 @@ object BackupFormat {
             val checksums = buildString {
                 for (file in manifestFiles) {
                     append(file.sha256).append("  ").append(file.path).append('\n')
+                }
+                for (record in mediaRecords) {
+                    append(record.sha256).append("  ").append(record.path).append('\n')
                 }
                 append(sha256Hex(manifestBytes)).append("  ").append(MANIFEST_ENTRY).append('\n')
             }
@@ -405,6 +500,31 @@ object BackupFormat {
                         }
                     }
                     zip.closeEntry()
+                }
+                // 照片 / 视频：按索引逐个流式写入，同时复核大小与 SHA-256 是否与读取阶段一致。
+                for (record in mediaRecords) {
+                    val source = mediaSource ?: throw IOException("缺少照片 / 视频内容来源")
+                    val input = source.openRecord(record)
+                        ?: throw IOException("设备上已找不到照片 / 视频：${record.displayName}，请放弃续传后重新备份")
+                    val zipEntry = ZipEntry(record.path)
+                    zipEntry.time = request.createdAt
+                    zip.putNextEntry(zipEntry)
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    var measured = 0L
+                    input.use { stream ->
+                        val buffer = ByteArray(BUFFER_SIZE)
+                        while (true) {
+                            val read = stream.read(buffer)
+                            if (read < 0) break
+                            measured += read
+                            digest.update(buffer, 0, read)
+                            zip.write(buffer, 0, read)
+                        }
+                    }
+                    zip.closeEntry()
+                    if (measured != record.sizeBytes || toHex(digest.digest()) != record.sha256) {
+                        throw IOException("照片 / 视频在备份过程中发生变化：${record.displayName}，请重新备份")
+                    }
                 }
             }
             archiveCounter.flush()
@@ -462,6 +582,7 @@ object BackupFormat {
             DataType.SMS -> writeJsonRows(writer, payload.sms, ::smsRow)
             DataType.CALL_LOGS -> writeJsonRows(writer, payload.callLogs, ::callLogRow)
             DataType.CALENDAR -> writeJsonRows(writer, payload.calendarEvents, ::calendarRow)
+            DataType.MEDIA -> writeJsonRows(writer, payload.media, ::mediaRow)
         }
         writer.flush()
     }
@@ -570,12 +691,12 @@ object BackupFormat {
             val manifest = manifestBytes?.let { parseManifest(it) }
                 ?: return InspectOutcome.Failure("清单 manifest.json 格式无效")
             if (manifest.format != FORMAT) {
-                return InspectOutcome.Failure("不是「备份换机」生成的 .zenkitbak 文件")
+                return InspectOutcome.Failure("不是「本地备份」生成的 .zenkitbak 文件")
             }
-            if (manifest.formatVersion > FORMAT_VERSION) {
+            if (manifest.formatVersion > MAX_SUPPORTED_FORMAT_VERSION) {
                 return InspectOutcome.Failure("备份文件版本较新（v${manifest.formatVersion}），请升级应用后再导入")
             }
-            if (manifest.formatVersion != FORMAT_VERSION) {
+            if (manifest.formatVersion != FORMAT_VERSION && manifest.formatVersion != MEDIA_FORMAT_VERSION) {
                 return InspectOutcome.Failure("不支持的备份格式版本：v${manifest.formatVersion}")
             }
             if (manifest.files.isEmpty()) {
@@ -606,6 +727,24 @@ object BackupFormat {
             if (payloadDigest(manifest.files) != manifest.payloadSha256) {
                 return InspectOutcome.Failure("清单校验值不一致（payloadSha256）")
             }
+            // 照片 / 视频：先解析索引并核对每个二进制条目，再参与校验清单的交叉校验。
+            val mediaIndex = if (manifest.files.any { it.type == DataType.MEDIA }) {
+                val stored = entries[MEDIA_ENTRY]
+                    ?: return InspectOutcome.Failure("备份文件缺少照片 / 视频索引：$MEDIA_ENTRY")
+                if (stored.sizeBytes > MAX_MEDIA_INDEX_BYTES) {
+                    return InspectOutcome.Failure("照片 / 视频索引过大：$MEDIA_ENTRY")
+                }
+                val parsed = try {
+                    decodeMediaIndex(stored.readBytes())
+                } catch (e: Exception) {
+                    return InspectOutcome.Failure("照片 / 视频索引解析失败：${e.message ?: "内容损坏"}")
+                }
+                val assetError = verifyMediaAssets(parsed, entries)
+                if (assetError != null) return InspectOutcome.Failure(assetError)
+                parsed
+            } else {
+                emptyList()
+            }
             val checksumsEntry = entries[CHECKSUMS_ENTRY]
                 ?: return InspectOutcome.Failure("备份文件缺少 checksums.sha256 校验清单")
             val checksumError = if (checksumsEntry.sizeBytes <= MAX_CHECKSUMS_BYTES) {
@@ -614,13 +753,14 @@ object BackupFormat {
                     entries,
                     manifest,
                     manifestBytes,
+                    mediaIndex,
                 )
             } else {
                 "checksums.sha256 格式无效"
             }
             if (checksumError != null) return InspectOutcome.Failure(checksumError)
             val payload = try {
-                decodePayload(manifest, entries)
+                decodePayload(manifest, entries, mediaIndex)
             } catch (e: Exception) {
                 return InspectOutcome.Failure("备份数据解析失败：${e.message ?: "内容损坏"}")
             }
@@ -645,7 +785,7 @@ object BackupFormat {
                 ),
             )
         } finally {
-            storedEntries?.values?.forEach { it.file.delete() }
+            storedEntries?.values?.forEach { it.file?.delete() }
             if (decrypting != null) {
                 try {
                     decrypting.close()
@@ -657,6 +797,216 @@ object BackupFormat {
         }
     }
 
+    /**
+     * 流式把备份中的照片 / 视频写回 [sink]（MediaStore）：单次遍历 ZIP，
+     * 先读清单与 media.json 索引并与校验时的 [expected] 逐项比对，再逐个文件流式写入，
+     * 同时复核大小与 SHA-256；本机已存在的条目跳过，支持进度上报与取消
+     * （取消时未处理的条目不计为失败）。要求归档按「清单 → 索引 → 二进制」顺序写入，
+     * 本应用的写入顺序即如此；顺序异常时拒绝恢复而不是盲目写入。
+     */
+    fun streamMediaAssets(
+        stream: InputStream,
+        sizeBytes: Long,
+        password: String?,
+        expected: List<MediaRecord>,
+        sink: MediaRestoreSink,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+    ): MediaStreamOutcome {
+        val total = expected.size
+        if (total == 0) return MediaStreamOutcome.Done(RestoreSummary(0, 0, 0))
+        if (sizeBytes == 0L) return MediaStreamOutcome.Failure("备份文件为空")
+        val decrypting: BackupCrypto.DecryptingInputStream?
+        val zipSource: InputStream
+        when (val opened = BackupCrypto.open(stream, password)) {
+            is BackupCrypto.OpenResult.NeedsPassword -> return MediaStreamOutcome.NeedsPassword
+            is BackupCrypto.OpenResult.Error -> return MediaStreamOutcome.Failure(opened.message)
+            is BackupCrypto.OpenResult.Plain -> {
+                decrypting = null
+                zipSource = opened.stream
+            }
+            is BackupCrypto.OpenResult.Decrypted -> {
+                decrypting = opened.stream
+                zipSource = NonClosingInputStream(opened.stream)
+            }
+        }
+        val byPath = expected.associateBy { it.path }
+        val failures = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+        var succeeded = 0
+        var skipped = 0
+        var failed = 0
+        var processed = 0
+        var cancelled = false
+        var indexReady = false
+        var manifestMediaSha: String? = null
+        try {
+            ZipInputStream(zipSource).use { zip ->
+                val buffer = ByteArray(BUFFER_SIZE)
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    if (entry.isDirectory) continue
+                    val name = entry.name
+                    if (name.contains("..") || name.startsWith("/") || name.startsWith("\\") || name.contains('\\')) {
+                        return MediaStreamOutcome.Failure("备份归档包含非法路径：$name")
+                    }
+                    when {
+                        name == MANIFEST_ENTRY -> {
+                            val bytes = readEntryBounded(zip, buffer, MAX_HISTORY_MANIFEST_BYTES.toLong())
+                                ?: return MediaStreamOutcome.Failure("清单 manifest.json 过大")
+                            val manifest = parseManifest(bytes)
+                                ?: return MediaStreamOutcome.Failure("清单 manifest.json 格式无效")
+                            if (manifest.format != FORMAT) {
+                                return MediaStreamOutcome.Failure("不是「本地备份」生成的 .zenkitbak 文件")
+                            }
+                            manifestMediaSha = manifest.files.firstOrNull { it.type == DataType.MEDIA }?.sha256
+                        }
+                        name == MEDIA_ENTRY -> {
+                            val bytes = readEntryBounded(zip, buffer, MAX_MEDIA_INDEX_BYTES)
+                                ?: return MediaStreamOutcome.Failure("照片 / 视频索引过大：$MEDIA_ENTRY")
+                            val expectedSha = manifestMediaSha
+                            if (expectedSha != null && expectedSha != sha256Hex(bytes)) {
+                                return MediaStreamOutcome.Failure("照片 / 视频索引与清单校验值不一致，请重新校验后再恢复")
+                            }
+                            val index = try {
+                                decodeMediaIndex(bytes)
+                            } catch (e: Exception) {
+                                return MediaStreamOutcome.Failure("照片 / 视频索引解析失败：${e.message ?: "内容损坏"}")
+                            }
+                            if (index != expected) {
+                                return MediaStreamOutcome.Failure("备份内容与校验时不一致，请重新校验后再恢复")
+                            }
+                            indexReady = true
+                        }
+                        MediaPaths.isAssetPath(name) -> {
+                            if (!indexReady) {
+                                return MediaStreamOutcome.Failure("备份归档顺序异常：照片 / 视频先于索引，无法安全恢复")
+                            }
+                            val record = byPath[name]
+                                ?: return MediaStreamOutcome.Failure("归档包含未在索引中声明的照片 / 视频：$name")
+                            seen.add(name)
+                            if (isCancelled()) {
+                                cancelled = true
+                                break
+                            }
+                            if (!sink.shouldRestore(record)) {
+                                skipped++
+                            } else {
+                                val error = writeAsset(zip, buffer, record, sink)
+                                if (error == null) {
+                                    succeeded++
+                                } else {
+                                    failed++
+                                    failures.add(error)
+                                }
+                            }
+                            processed++
+                            onProgress(processed, total)
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+            if (decrypting != null) {
+                try {
+                    decrypting.drainAndVerify()
+                } catch (_: Exception) {
+                    return MediaStreamOutcome.Failure(BackupCrypto.MESSAGE_CORRUPTED)
+                }
+            }
+            if (!cancelled) {
+                val missing = expected.firstOrNull { it.path !in seen }
+                if (missing != null) {
+                    return MediaStreamOutcome.Failure("备份文件缺少照片 / 视频：${missing.displayName}")
+                }
+            }
+            return MediaStreamOutcome.Done(
+                RestoreSummary(
+                    total = total,
+                    succeeded = succeeded,
+                    failed = failed,
+                    failures = failures,
+                    skipped = skipped,
+                    cancelled = cancelled,
+                ),
+            )
+        } catch (_: SecurityException) {
+            return MediaStreamOutcome.Failure("写回照片 / 视频时权限被拒绝，请重新完成授权后再试")
+        } catch (e: Exception) {
+            return MediaStreamOutcome.Failure("恢复照片 / 视频失败：${e.message ?: "未知错误"}")
+        } finally {
+            if (decrypting != null) {
+                try {
+                    decrypting.close()
+                } catch (_: Exception) {
+                    // 关闭失败不影响已完成的写回结果。
+                }
+            }
+        }
+    }
+
+    /** 写入单个照片 / 视频：流式复制并复核大小与 SHA-256，失败时删除半成品。返回 null 表示成功。 */
+    private fun writeAsset(
+        zip: ZipInputStream,
+        buffer: ByteArray,
+        record: MediaRecord,
+        sink: MediaRestoreSink,
+    ): String? {
+        val session = try {
+            sink.open(record)
+        } catch (e: Exception) {
+            return "无法写入 ${record.displayName}：${e.message ?: "未知错误"}"
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        var measured = 0L
+        var error: String? = null
+        try {
+            session.output.use { out ->
+                while (true) {
+                    val read = zip.read(buffer)
+                    if (read < 0) break
+                    measured += read
+                    if (measured > MediaBackup.MAX_ASSET_BYTES) {
+                        error = "照片 / 视频超过上限：${record.displayName}"
+                        break
+                    }
+                    digest.update(buffer, 0, read)
+                    out.write(buffer, 0, read)
+                }
+                out.flush()
+            }
+            if (error == null && (measured != record.sizeBytes || toHex(digest.digest()) != record.sha256)) {
+                error = "照片 / 视频校验失败（SHA-256 不一致）：${record.displayName}"
+            }
+        } catch (e: Exception) {
+            error = "写入 ${record.displayName} 失败：${e.message ?: "未知错误"}"
+        }
+        if (error != null) {
+            runCatching { session.abort() }
+            return error
+        }
+        return try {
+            session.commit()
+            null
+        } catch (e: Exception) {
+            runCatching { session.abort() }
+            "公开 ${record.displayName} 失败：${e.message ?: "未知错误"}"
+        }
+    }
+
+    private fun readEntryBounded(zip: ZipInputStream, buffer: ByteArray, limit: Long): ByteArray? {
+        val out = ByteArrayOutputStream()
+        var total = 0L
+        while (true) {
+            val read = zip.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > limit) return null
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
+    }
+
     private fun drainQuietly(stream: BackupCrypto.DecryptingInputStream): Boolean =
         try {
             stream.drainAndVerify()
@@ -665,11 +1015,16 @@ object BackupFormat {
             false
         }
 
-    private fun decodePayload(manifest: BackupManifest, entries: Map<String, StoredEntry>): BackupPayload {
+    private fun decodePayload(
+        manifest: BackupManifest,
+        entries: Map<String, StoredEntry>,
+        mediaIndex: List<MediaRecord> = emptyList(),
+    ): BackupPayload {
         var contacts: List<ContactRecord> = emptyList()
         var sms: List<SmsRecord> = emptyList()
         var callLogs: List<CallLogRecord> = emptyList()
         var calendar: List<CalendarEventRecord> = emptyList()
+        var media: List<MediaRecord> = mediaIndex
         for (file in manifest.files) {
             val stored = entries[file.path] ?: throw IllegalArgumentException("缺少 ${file.path}")
             val data = stored.readBytes()
@@ -678,14 +1033,48 @@ object BackupFormat {
                 DataType.SMS -> sms = decodeSms(data)
                 DataType.CALL_LOGS -> callLogs = decodeCallLogs(data)
                 DataType.CALENDAR -> calendar = decodeCalendarEvents(data)
+                // 索引已在校验阶段解析并核对过二进制条目，这里直接复用，避免重复解码。
+                DataType.MEDIA -> media = mediaIndex
             }
         }
-        return BackupPayload(contacts = contacts, sms = sms, callLogs = callLogs, calendarEvents = calendar)
+        return BackupPayload(
+            contacts = contacts,
+            sms = sms,
+            callLogs = callLogs,
+            calendarEvents = calendar,
+            media = media,
+        )
+    }
+
+    /** 核对照片 / 视频索引与归档中的二进制条目：路径唯一、大小与 SHA-256 一致、无未声明文件。 */
+    private fun verifyMediaAssets(index: List<MediaRecord>, entries: Map<String, StoredEntry>): String? {
+        if (index.size > MediaBackup.MAX_ASSETS) return "照片 / 视频数量超过上限（${MediaBackup.MAX_ASSETS} 个）"
+        val seen = mutableSetOf<String>()
+        var total = 0L
+        for (record in index) {
+            if (!seen.add(record.path)) return "照片 / 视频索引存在重复路径：${record.path}"
+            val stored = entries[record.path]
+                ?: return "备份文件缺少照片 / 视频：${record.displayName}"
+            if (stored.sizeBytes != record.sizeBytes) {
+                return "照片 / 视频大小与索引不一致：${record.displayName}"
+            }
+            if (stored.sha256 != record.sha256) {
+                return "照片 / 视频校验失败（SHA-256 不一致）：${record.displayName}"
+            }
+            total += stored.sizeBytes
+            if (total > MediaBackup.MAX_TOTAL_BYTES) return "照片 / 视频总体积超过上限"
+        }
+        for (path in entries.keys) {
+            if (MediaPaths.isAssetPath(path) && path !in seen) {
+                return "归档包含未在索引中声明的照片 / 视频：$path"
+            }
+        }
+        return null
     }
 
     /**
      * 独立交叉校验 checksums.sha256 与 manifest.json：
-     * 1) 校验清单所列路径必须恰好是 manifest.json 与清单声明的数据文件；
+     * 1) 校验清单所列路径必须恰好是 manifest.json、清单声明的数据文件与索引声明的照片 / 视频；
      * 2) 清单中每个文件的 SHA-256 必须与 checksums.sha256 及实际内容一致，manifest.json 本身亦然；
      * 3) 归档内除 checksums.sha256 外的每个条目都必须出现在校验清单中。
      */
@@ -694,6 +1083,7 @@ object BackupFormat {
         entries: Map<String, StoredEntry>,
         manifest: BackupManifest,
         manifestBytes: ByteArray,
+        mediaIndex: List<MediaRecord> = emptyList(),
     ): String? {
         val pattern = Regex("^([0-9a-fA-F]{64})\\s+\\*?(.+)$")
         val listed = LinkedHashMap<String, String>()
@@ -707,10 +1097,11 @@ object BackupFormat {
                 return "checksums.sha256 存在无效或重复条目"
             }
         }
-        // checksums.sha256 无法包含自身校验值，因此期望集合为 manifest.json 与清单声明的数据文件。
+        // checksums.sha256 无法包含自身校验值，因此期望集合为 manifest.json、清单声明的数据文件与索引声明的照片 / 视频。
         val expectedPaths = LinkedHashSet<String>()
         expectedPaths.add(MANIFEST_ENTRY)
         for (file in manifest.files) expectedPaths.add(file.path)
+        for (record in mediaIndex) expectedPaths.add(record.path)
         for (path in listed.keys) {
             if (path !in expectedPaths) return "checksums.sha256 包含清单未声明的条目：$path"
         }
@@ -730,6 +1121,16 @@ object BackupFormat {
                 return "文件校验失败（SHA-256 不一致）：${file.path}"
             }
         }
+        for (record in mediaIndex) {
+            val listedHash = listed[record.path] ?: return "checksums.sha256 缺少条目：${record.path}"
+            if (listedHash != record.sha256) {
+                return "checksums.sha256 与索引中的照片 / 视频校验值不一致：${record.path}"
+            }
+            val stored = entries[record.path] ?: return "checksums.sha256 对应的归档条目缺失：${record.path}"
+            if (stored.sha256 != listedHash) {
+                return "照片 / 视频校验失败（SHA-256 不一致）：${record.displayName}"
+            }
+        }
         for (path in entries.keys) {
             if (path != CHECKSUMS_ENTRY && path !in listed) {
                 return "归档包含未在校验清单中声明的条目：$path"
@@ -738,6 +1139,10 @@ object BackupFormat {
         return null
     }
 
+    /**
+     * 逐条目流式读取 ZIP：文本载荷解压到 [spoolDir] 下的临时文件，
+     * 照片 / 视频二进制只流式计算大小与 SHA-256（不落盘，避免几十 GB 的缓存占用）。
+     */
     private fun readZipEntriesStreaming(
         stream: InputStream,
         spoolDir: File,
@@ -748,6 +1153,8 @@ object BackupFormat {
             ZipInputStream(stream).use { zip ->
                 val buffer = ByteArray(BUFFER_SIZE)
                 var grandTotal = 0L
+                var mediaTotal = 0L
+                var mediaCount = 0
                 while (true) {
                     val entry = zip.nextEntry ?: break
                     if (entry.isDirectory) continue
@@ -758,23 +1165,44 @@ object BackupFormat {
                     if (result.containsKey(name)) {
                         throw InspectException("备份归档包含重复条目：$name")
                     }
-                    val spool = File.createTempFile("inspect-", ".tmp", spoolDir)
+                    val isAsset = MediaPaths.isAssetPath(name)
+                    val spool = if (isAsset) null else File.createTempFile("inspect-", ".tmp", spoolDir)
                     currentFile = spool
                     val digest = MessageDigest.getInstance("SHA-256")
                     var entryTotal = 0L
-                    FileOutputStream(spool).use { fos ->
-                        val out = BufferedOutputStream(fos, BUFFER_SIZE)
+                    val out: OutputStream? = spool?.let { BufferedOutputStream(FileOutputStream(it), BUFFER_SIZE) }
+                    try {
                         while (true) {
                             val read = zip.read(buffer)
                             if (read < 0) break
                             entryTotal += read
-                            grandTotal += read
-                            if (entryTotal > MAX_ENTRY_BYTES) throw InspectException("备份条目过大：$name")
-                            if (grandTotal > MAX_UNCOMPRESSED_BYTES) throw InspectException("备份解压后体积超过上限")
+                            if (isAsset) {
+                                mediaTotal += read
+                                if (entryTotal > MediaBackup.MAX_ASSET_BYTES) {
+                                    throw InspectException("照片 / 视频条目过大：$name")
+                                }
+                                if (mediaTotal > MediaBackup.MAX_TOTAL_BYTES) {
+                                    throw InspectException("照片 / 视频解压后体积超过上限")
+                                }
+                            } else {
+                                grandTotal += read
+                                if (entryTotal > MAX_ENTRY_BYTES) throw InspectException("备份条目过大：$name")
+                                if (grandTotal > MAX_UNCOMPRESSED_BYTES) {
+                                    throw InspectException("备份解压后体积超过上限")
+                                }
+                            }
                             digest.update(buffer, 0, read)
-                            out.write(buffer, 0, read)
+                            out?.write(buffer, 0, read)
                         }
-                        out.flush()
+                        out?.flush()
+                    } finally {
+                        out?.close()
+                    }
+                    if (isAsset) {
+                        mediaCount++
+                        if (mediaCount > MediaBackup.MAX_ASSETS) {
+                            throw InspectException("照片 / 视频数量超过上限")
+                        }
                     }
                     result[name] = StoredEntry(spool, entryTotal, toHex(digest.digest()))
                     currentFile = null
@@ -783,7 +1211,7 @@ object BackupFormat {
             return result
         } catch (e: Exception) {
             currentFile?.delete()
-            for (entry in result.values) entry.file.delete()
+            for (entry in result.values) entry.file?.delete()
             throw e
         }
     }
@@ -812,13 +1240,15 @@ object BackupFormat {
     }
 
     private data class StoredEntry(
-        val file: File,
+        /** 文本载荷的暂存文件；照片 / 视频只计算校验值，不落盘，因此为 null。 */
+        val file: File?,
         val sizeBytes: Long,
         val sha256: String,
     ) {
         fun readBytes(): ByteArray {
+            val target = file ?: throw IllegalArgumentException("该条目未暂存到本地：$sizeBytes 字节")
             if (sizeBytes > Int.MAX_VALUE - 8) throw IllegalArgumentException("数据文件过大")
-            return file.readBytes()
+            return target.readBytes()
         }
     }
 

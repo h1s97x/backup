@@ -188,7 +188,7 @@ class BackupFormatTest {
         val built = build()
         val entries = readZip(built.bytes)
         val manifestText = entries["manifest.json"]!!.toString(Charsets.UTF_8)
-        entries["manifest.json"] = manifestText.replace("\"formatVersion\": 1", "\"formatVersion\": 2").toByteArray()
+        entries["manifest.json"] = manifestText.replace("\"formatVersion\": 1", "\"formatVersion\": 3").toByteArray()
         val outcome = BackupFormat.inspect(writeZip(entries), "future.zenkitbak")
         assertTrue(outcome is InspectOutcome.Failure)
         assertTrue(outcome.message.contains("版本较新"), outcome.message)
@@ -542,7 +542,7 @@ class BackupFormatTest {
             .toByteArray(Charsets.UTF_8)
         val outcome = BackupFormat.inspect(writeZip(entries), "foreign-format.zenkitbak")
         assertTrue(outcome is InspectOutcome.Failure)
-        assertEquals("不是「备份换机」生成的 .zenkitbak 文件", outcome.message)
+        assertEquals("不是「本地备份」生成的 .zenkitbak 文件", outcome.message)
     }
 
     @Test
@@ -782,10 +782,12 @@ class BackupFormatTest {
         assertEquals("sms.json", BackupFormat.entryName(DataType.SMS))
         assertEquals("call_logs.json", BackupFormat.entryName(DataType.CALL_LOGS))
         assertEquals("calendar.json", BackupFormat.entryName(DataType.CALENDAR))
+        assertEquals("media.json", BackupFormat.entryName(DataType.MEDIA))
         assertEquals(
-            listOf("contacts.vcf", "sms.json", "call_logs.json", "calendar.json"),
+            listOf("contacts.vcf", "sms.json", "call_logs.json", "calendar.json", "media.json"),
             BackupFormat.payloadEntries.keys.toList(),
         )
         assertEquals(DataType.CALENDAR, BackupFormat.payloadEntries["calendar.json"])
+        assertEquals(DataType.MEDIA, BackupFormat.payloadEntries["media.json"])
     }
 }

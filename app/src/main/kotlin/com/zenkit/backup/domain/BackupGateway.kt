@@ -3,6 +3,12 @@ package com.zenkit.backup.domain
 interface BackupGateway {
     fun isPermissionGranted(type: DataType): Boolean
 
+    /** 本机系统 API 级别（用于按版本区分媒体权限）；未知时返回 0。 */
+    fun deviceSdkInt(): Int = 0
+
+    /** 写回系统所需的权限是否齐备（日历需 WRITE_CALENDAR，旧系统照片 / 视频需 WRITE_EXTERNAL_STORAGE）。 */
+    fun isRestorePermissionGranted(type: DataType): Boolean = isPermissionGranted(type)
+
     /** 导出所选类别；[password] 非空时对归档整体加密。 */
     suspend fun export(
         selection: BackupSelection,
@@ -76,6 +82,20 @@ interface BackupGateway {
 
     /** 最近一次恢复任务的持久化状态（含逐条日志与回滚日志）；没有则返回 null。 */
     suspend fun pendingRestoreTask(): RestoreTaskState? = null
+
+    /**
+     * 写回联系人之外可恢复的数据：日历事件与照片 / 视频。
+     * 逐条写入、按内容判重跳过，支持进度与取消；本版本不纳入联系人的预演 / 重试 / 回滚体系。
+     * [backupId] 为已校验备份的 id（照片 / 视频需要重新打开归档流式读取），
+     * [password] 为加密备份的解锁密码（只在内存中透传，不持久化）。
+     */
+    suspend fun restoreAdditional(
+        payload: BackupPayload,
+        backupId: String = "",
+        password: String? = null,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+    ): AdditionalRestoreResult = AdditionalRestoreResult()
 
     /** 回滚最近一次恢复：撤销本应用在本次恢复中写入的内容。 */
     suspend fun rollbackRestore(isCancelled: () -> Boolean = { false }): RollbackSummary =

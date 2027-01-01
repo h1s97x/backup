@@ -106,6 +106,26 @@ class ExportCheckpointTest {
     }
 
     @Test
+    fun mediaSelectionParticipatesInResumeMatching() {
+        val withMedia = BackupSelection(contacts = true, sms = false, callLogs = false, calendar = false, media = true)
+        val cp = checkpoint(selection = withMedia, entries = mapOf(DataType.MEDIA to entry(DataType.MEDIA)))
+        assertTrue(cp.matches(withMedia))
+        // 勾选照片 / 视频与否属于不同任务：旧检查点不能拿来续传。
+        assertFalse(cp.matches(BackupSelection(contacts = true, sms = false, callLogs = false, calendar = false)))
+        assertEquals(mapOf(DataType.MEDIA to entry(DataType.MEDIA)), ExportResume.reusable(cp, withMedia) { true })
+        assertTrue(ExportResume.reusable(cp, BackupSelection()) { true }.isEmpty())
+
+        val decoded = ExportCheckpointCodec.decode(ExportCheckpointCodec.encode(cp))
+        assertEquals(cp, decoded)
+        assertEquals("resume-1-media.tmp", decoded?.entry(DataType.MEDIA)?.fileName)
+        // 旧版检查点 JSON 没有 media 字段，解出的勾选默认不含照片 / 视频。
+        val legacy = ExportCheckpointCodec.decode(
+            """{"version":1,"taskId":"export-1","createdAt":1,"updatedAt":2,"selection":{"contacts":true,"sms":false,"callLogs":false,"calendar":false},"entries":[]}""",
+        )
+        assertFalse(legacy!!.selection.media)
+    }
+
+    @Test
     fun codecRoundTripKeepsEntriesInTypeOrder() {
         val cp = checkpoint(
             selection = BackupSelection(contacts = true, sms = true, callLogs = false, calendar = true),

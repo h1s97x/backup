@@ -5,11 +5,24 @@ enum class DataType(val key: String) {
     SMS("sms"),
     CALL_LOGS("callLogs"),
     CALENDAR("calendar"),
+    MEDIA("media"),
     ;
 
     companion object {
         fun fromKey(key: String): DataType? = entries.firstOrNull { it.key == key }
     }
+
+    /** 本版本是否支持把该类数据写回系统（短信与通话记录受系统权限限制，仅导出）。 */
+    val restorable: Boolean
+        get() = this == CONTACTS || this == CALENDAR || this == MEDIA
+
+    /** 仅导出的类型给出的原因说明；可恢复的类型返回 null。 */
+    val exportOnlyReason: String?
+        get() = when (this) {
+            SMS -> "写回短信需要成为系统默认短信应用，普通应用无法取得该角色"
+            CALL_LOGS -> "写回通话记录需要系统级 WRITE_CALL_LOG 权限，普通应用无法申请"
+            else -> null
+        }
 }
 
 enum class ThemeMode {
@@ -28,24 +41,60 @@ enum class ExportStage {
     READING_SMS,
     READING_CALL_LOGS,
     READING_CALENDAR,
+    READING_MEDIA,
     PACKING,
     SAVING,
 }
 
-/** 各数据类型所需的运行时权限（与 AndroidManifest 中声明一致，无网络、无存储权限）。 */
+/**
+ * 各数据类型所需的运行时权限（与 AndroidManifest 中声明一致，无网络权限）。
+ * [forType] 是导出 / 读取所需权限，[forRestore] 额外包含写回系统所需的权限；
+ * 照片 / 视频按系统版本区分：Android 13+ 用细分媒体权限，Android 10–12 用 READ_EXTERNAL_STORAGE，
+ * Android 8–9 写回公共目录还需要 WRITE_EXTERNAL_STORAGE。
+ */
 object BackupPermissions {
     const val READ_CONTACTS = "android.permission.READ_CONTACTS"
     const val WRITE_CONTACTS = "android.permission.WRITE_CONTACTS"
     const val READ_SMS = "android.permission.READ_SMS"
     const val READ_CALL_LOG = "android.permission.READ_CALL_LOG"
     const val READ_CALENDAR = "android.permission.READ_CALENDAR"
+    const val WRITE_CALENDAR = "android.permission.WRITE_CALENDAR"
+    const val READ_MEDIA_IMAGES = "android.permission.READ_MEDIA_IMAGES"
+    const val READ_MEDIA_VIDEO = "android.permission.READ_MEDIA_VIDEO"
+    const val READ_EXTERNAL_STORAGE = "android.permission.READ_EXTERNAL_STORAGE"
+    const val WRITE_EXTERNAL_STORAGE = "android.permission.WRITE_EXTERNAL_STORAGE"
 
-    fun forType(type: DataType): List<String> = when (type) {
+    /** Android 13（API 33）起改用细分媒体权限。 */
+    const val MEDIA_PERMISSION_SPLIT_SDK = 33
+
+    /** Android 9（API 28）及以下写回公共媒体目录需要旧存储写入权限。 */
+    const val LEGACY_STORAGE_WRITE_SDK = 28
+
+    fun forType(type: DataType, sdkInt: Int = 0): List<String> = when (type) {
         DataType.CONTACTS -> listOf(READ_CONTACTS, WRITE_CONTACTS)
         DataType.SMS -> listOf(READ_SMS)
         DataType.CALL_LOGS -> listOf(READ_CALL_LOG)
         DataType.CALENDAR -> listOf(READ_CALENDAR)
+        DataType.MEDIA -> mediaReadPermissions(sdkInt)
     }
+
+    fun forRestore(type: DataType, sdkInt: Int = 0): List<String> = when (type) {
+        DataType.CALENDAR -> listOf(READ_CALENDAR, WRITE_CALENDAR)
+        DataType.MEDIA ->
+            if (sdkInt in 1..LEGACY_STORAGE_WRITE_SDK) {
+                mediaReadPermissions(sdkInt) + WRITE_EXTERNAL_STORAGE
+            } else {
+                mediaReadPermissions(sdkInt)
+            }
+        else -> forType(type, sdkInt)
+    }
+
+    private fun mediaReadPermissions(sdkInt: Int): List<String> =
+        if (sdkInt >= MEDIA_PERMISSION_SPLIT_SDK) {
+            listOf(READ_MEDIA_IMAGES, READ_MEDIA_VIDEO)
+        } else {
+            listOf(READ_EXTERNAL_STORAGE)
+        }
 }
 
 data class LabeledValue(val value: String, val type: String = "")
@@ -107,34 +156,68 @@ data class CalendarEventRecord(
     val calendarName: String = "",
 )
 
+/**
+ * 照片 / 视频在备份中的索引条目。二进制内容单独存放在 `media/` 目录下，
+ * 这里只记录路径、大小、SHA-256 与写回 MediaStore 所需的元数据（不含设备 URI）。
+ */
+data class MediaRecord(
+    val path: String,
+    val displayName: String,
+    val kind: String = MediaKind.IMAGE,
+    val mimeType: String = "",
+    val sizeBytes: Long = 0L,
+    val sha256: String = "",
+    val relativePath: String = "",
+    val dateModifiedMillis: Long = 0L,
+    val width: Int = 0,
+    val height: Int = 0,
+    val durationMillis: Long = 0L,
+)
+
+object MediaKind {
+    const val IMAGE = "image"
+    const val VIDEO = "video"
+
+    fun fromMimeType(mimeType: String): String =
+        if (mimeType.startsWith("video/")) VIDEO else IMAGE
+}
+
 data class BackupPayload(
     val contacts: List<ContactRecord> = emptyList(),
     val sms: List<SmsRecord> = emptyList(),
     val callLogs: List<CallLogRecord> = emptyList(),
     val calendarEvents: List<CalendarEventRecord> = emptyList(),
+    val media: List<MediaRecord> = emptyList(),
 ) {
     fun count(type: DataType): Int = when (type) {
         DataType.CONTACTS -> contacts.size
         DataType.SMS -> sms.size
         DataType.CALL_LOGS -> callLogs.size
         DataType.CALENDAR -> calendarEvents.size
+        DataType.MEDIA -> media.size
     }
 
-    fun counts(): BackupCounts = BackupCounts(contacts.size, sms.size, callLogs.size, calendarEvents.size)
+    fun counts(): BackupCounts =
+        BackupCounts(contacts.size, sms.size, callLogs.size, calendarEvents.size, media.size)
 }
 
-/** 导出内容勾选项：四类数据均可独立选择，至少选择一类才能导出。 */
+/**
+ * 导出内容勾选项：五类数据均可独立选择，至少选择一类才能导出。
+ * 照片 / 视频体积可能很大，默认不勾选，由用户显式开启。
+ */
 data class BackupSelection(
     val contacts: Boolean = true,
     val sms: Boolean = true,
     val callLogs: Boolean = true,
     val calendar: Boolean = true,
+    val media: Boolean = false,
 ) {
     fun isSelected(type: DataType): Boolean = when (type) {
         DataType.CONTACTS -> contacts
         DataType.SMS -> sms
         DataType.CALL_LOGS -> callLogs
         DataType.CALENDAR -> calendar
+        DataType.MEDIA -> media
     }
 
     fun with(type: DataType, enabled: Boolean): BackupSelection = when (type) {
@@ -142,10 +225,11 @@ data class BackupSelection(
         DataType.SMS -> copy(sms = enabled)
         DataType.CALL_LOGS -> copy(callLogs = enabled)
         DataType.CALENDAR -> copy(calendar = enabled)
+        DataType.MEDIA -> copy(media = enabled)
     }
 
     /** 是否至少勾选了一类数据。 */
-    val hasAny: Boolean get() = contacts || sms || callLogs || calendar
+    val hasAny: Boolean get() = contacts || sms || callLogs || calendar || media
 }
 
 data class BackupCounts(
@@ -153,14 +237,16 @@ data class BackupCounts(
     val sms: Int = 0,
     val callLogs: Int = 0,
     val calendarEvents: Int = 0,
+    val media: Int = 0,
 ) {
-    val total: Int get() = contacts + sms + callLogs + calendarEvents
+    val total: Int get() = contacts + sms + callLogs + calendarEvents + media
 
     fun get(type: DataType): Int = when (type) {
         DataType.CONTACTS -> contacts
         DataType.SMS -> sms
         DataType.CALL_LOGS -> callLogs
         DataType.CALENDAR -> calendarEvents
+        DataType.MEDIA -> media
     }
 }
 
@@ -196,6 +282,8 @@ data class BackupSettings(
     val defaultSms: Boolean = true,
     val defaultCallLogs: Boolean = true,
     val defaultCalendar: Boolean = true,
+    /** 照片 / 视频默认不勾选（体积可能很大），由用户在设置或首页显式开启。 */
+    val defaultMedia: Boolean = false,
     /** 是否启用 Material You 动态取色（需要 Android 12 及以上，默认关闭保持暖橙主题）。 */
     val dynamicColor: Boolean = false,
 ) {
@@ -204,6 +292,7 @@ data class BackupSettings(
         sms = defaultSms,
         callLogs = defaultCallLogs,
         calendar = defaultCalendar,
+        media = defaultMedia,
     )
 }
 
@@ -294,4 +383,26 @@ data class BackupArchiveBuildRequest(
     val appVersion: String,
     val createdAt: Long,
     val device: DeviceInfo = DeviceInfo(),
+    /**
+     * 照片 / 视频二进制内容来源。索引（[BackupPayload.media]）在读取阶段生成，
+     * 打包阶段再按索引逐个流式读取设备文件并复核大小与 SHA-256；
+     * 勾选了照片 / 视频且索引非空时必须提供，否则写入失败。
+     */
+    val mediaSource: MediaAssetSource? = null,
 )
+
+/**
+ * 联系人之外的写回结果（日历事件、照片 / 视频）。
+ * 这两类走独立的逐条写入通道：有进度与取消、按内容判重跳过，
+ * 本版本不纳入联系人的预演 / 失败重试 / 回滚体系。
+ */
+data class AdditionalRestoreResult(
+    val calendar: RestoreSummary? = null,
+    val media: RestoreSummary? = null,
+) {
+    val hasAny: Boolean get() = calendar != null || media != null
+
+    val cancelled: Boolean get() = calendar?.cancelled == true || media?.cancelled == true
+
+    val failed: Int get() = (calendar?.failed ?: 0) + (media?.failed ?: 0)
+}
