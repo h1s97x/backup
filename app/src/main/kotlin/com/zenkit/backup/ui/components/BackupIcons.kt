@@ -242,6 +242,31 @@ fun CalendarGlyph(modifier: Modifier = Modifier, tint: Color = LocalContentColor
 }
 
 @Composable
+fun MediaGlyph(modifier: Modifier = Modifier, tint: Color = LocalContentColor.current) {
+    Canvas(modifier) {
+        val u = size.minDimension / 24f
+        val stroke = strokeOf(u)
+        fun p(x: Float, y: Float) = Offset(x * u, y * u)
+        drawRoundRect(
+            color = tint,
+            topLeft = p(3.2f, 5.2f),
+            size = Size(17.6f * u, 13.6f * u),
+            cornerRadius = CornerRadius(3f * u, 3f * u),
+            style = stroke,
+        )
+        drawCircle(tint, radius = 1.6f * u, center = p(8.2f, 9.8f), style = stroke)
+        val ridge = Path().apply {
+            moveTo(4.8f * u, 16.8f * u)
+            lineTo(9.6f * u, 12.0f * u)
+            lineTo(12.8f * u, 15.2f * u)
+            lineTo(15.4f * u, 12.8f * u)
+            lineTo(19.2f * u, 16.8f * u)
+        }
+        drawPath(ridge, tint, style = stroke)
+    }
+}
+
+@Composable
 fun CheckGlyph(modifier: Modifier = Modifier, tint: Color = LocalContentColor.current) {
     Canvas(modifier) {
         val u = size.minDimension / 24f

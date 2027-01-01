@@ -1,5 +1,6 @@
 package com.zenkit.backup.ui
 
+import com.zenkit.backup.domain.AdditionalRestoreResult
 import com.zenkit.backup.domain.BackupSelection
 import com.zenkit.backup.domain.BackupSettings
 import com.zenkit.backup.domain.BackupTask
@@ -20,7 +21,11 @@ import com.zenkit.backup.domain.UiMessage
 data class BackupUiState(
     val settings: BackupSettings = BackupSettings(),
     val selection: BackupSelection = BackupSelection(),
+    /** 本机系统 API 级别：照片 / 视频权限按版本区分，0 表示未知。 */
+    val sdkInt: Int = 0,
     val permissions: Map<DataType, Boolean> = DataType.entries.associateWith { false },
+    /** 写回系统所需权限是否齐备（日历需 WRITE_CALENDAR，旧系统照片 / 视频需 WRITE_EXTERNAL_STORAGE）。 */
+    val restorePermissions: Map<DataType, Boolean> = DataType.entries.associateWith { false },
     val exporting: Boolean = false,
     val exportStage: ExportStage? = null,
     val exportResult: ExportResult? = null,
@@ -69,6 +74,14 @@ data class BackupUiState(
     val pendingRestore: RestoreTaskState? = null,
     /** 本机已存在联系人的处理方式：跳过或覆盖更新。 */
     val restoreStrategy: RestoreStrategy = RestoreStrategy.SKIP_EXISTING,
+    /** 正在写回日历事件 / 照片视频（联系人之外的独立通道）。 */
+    val additionalRestoring: Boolean = false,
+    /** 日历 / 照片视频写回进度；未在进行时为 null。 */
+    val additionalProgress: RestoreProgress? = null,
+    /** 用户已点击「取消写回」，等待当前条目处理完即停止。 */
+    val additionalCancelRequested: Boolean = false,
+    /** 最近一次日历 / 照片视频写回结果。 */
+    val additionalRestore: AdditionalRestoreResult? = null,
     val message: UiMessage? = null,
 ) {
     val hasSelection: Boolean
@@ -105,6 +118,36 @@ data class BackupUiState(
     /** 是否存在可重试的失败项（当前会话或上次持久化状态）。 */
     val retryableCount: Int
         get() = maxOf(restoreRetryable, pendingRestore?.retryableCount ?: 0)
+
+    /** 是否有任何恢复 / 写回 / 回滚正在进行（用于统一禁用重复操作）。 */
+    val restoreInProgress: Boolean
+        get() = restoring || additionalRestoring || rollingBack
+
+    /** 已校验备份中可写回、且权限齐备的非联系人类型（日历事件、照片 / 视频）。 */
+    val additionalReady: List<DataType>
+        get() = DataType.entries.filter {
+            it != DataType.CONTACTS && it.restorable &&
+                (importPreview?.payload?.count(it) ?: 0) > 0 &&
+                restorePermissions[it] == true
+        }
+
+    /** 已校验备份中可写回、但权限不足的非联系人类型。 */
+    val additionalBlocked: List<DataType>
+        get() = DataType.entries.filter {
+            it != DataType.CONTACTS && it.restorable &&
+                (importPreview?.payload?.count(it) ?: 0) > 0 &&
+                restorePermissions[it] != true
+        }
+
+    /** 已校验备份中仅导出、本版本无法写回的类型（短信、通话记录）。 */
+    val exportOnlyTypes: List<DataType>
+        get() = DataType.entries.filter {
+            !it.restorable && (importPreview?.payload?.count(it) ?: 0) > 0
+        }
+
+    /** 本次可写回的非联系人条目总数（日历事件 + 照片 / 视频）。 */
+    val additionalTotal: Int
+        get() = additionalReady.sumOf { importPreview?.payload?.count(it) ?: 0 }
 }
 
 data class RestoreProgress(val done: Int, val total: Int) {

@@ -54,11 +54,12 @@ import com.zenkit.backup.ui.components.staggeredAppear
 import com.zenkit.backup.ui.label
 import com.zenkit.backup.ui.permissionActionHint
 import com.zenkit.backup.ui.permissionHint
+import com.zenkit.backup.ui.restoreHint
 import com.zenkit.backup.ui.theme.BackupDesign
 import com.zenkit.backup.ui.theme.BackupPillShape
 import com.zenkit.backup.ui.theme.BackupSmallShape
 
-/** 权限引导页：按步骤解释并授权 4 类数据所需的运行时权限，全部完成可直接返回备份。 */
+/** 权限引导页：按步骤解释并授权 5 类数据所需的运行时权限，全部完成可直接返回备份。 */
 @Composable
 fun PermissionsScreen(
     state: BackupUiState,
@@ -140,7 +141,7 @@ fun PermissionsScreen(
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "备份换机不申请网络和存储权限。下面 4 步对应的权限只用于读取（联系人还包括恢复时写入）本机数据，你可以只授权实际需要备份的类型；联系人始终需要授权。",
+                                text = "本地备份不申请网络权限，备份文件只留在本机。下面 5 步对应的权限用于读取本机数据（联系人、日历、照片 / 视频在恢复时还需要写入），你可以只授权实际需要备份的类型；联系人始终需要授权。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.mutedText,
                             )
@@ -196,7 +197,9 @@ fun PermissionsScreen(
                         PermissionStepCard(
                             step = index + 1,
                             type = type,
+                            sdkInt = state.sdkInt,
                             granted = granted,
+                            restoreGranted = state.restorePermissions[type] == true,
                             attempted = attempted,
                             modifier = Modifier.staggeredAppear(
                                 index = index + 1,
@@ -222,7 +225,7 @@ fun PermissionsScreen(
                         if (grantedAll) {
                             StatusCard(
                                 title = "全部权限已就绪",
-                                description = "现在可以返回备份页开始备份，或到导入页恢复联系人。",
+                                description = "现在可以返回备份页开始备份，或到导入页恢复联系人、日历事件与照片 / 视频。",
                                 tone = StatusTone.SUCCESS,
                             )
                             Spacer(Modifier.height(12.dp))
@@ -253,7 +256,9 @@ fun PermissionsScreen(
 private fun PermissionStepCard(
     step: Int,
     type: DataType,
+    sdkInt: Int,
     granted: Boolean,
+    restoreGranted: Boolean,
     attempted: Boolean,
     onRequest: () -> Unit,
     onOpenSystemSettings: () -> Unit,
@@ -261,7 +266,10 @@ private fun PermissionStepCard(
 ) {
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
-    val permissionNames = BackupPermissions.forType(type)
+    val readPermissions = BackupPermissions.forType(type, sdkInt)
+    val permissionNames = readPermissions
+        .joinToString("、") { it.substringAfterLast('.') }
+    val restoreExtraNames = (BackupPermissions.forRestore(type, sdkInt) - readPermissions.toSet())
         .joinToString("、") { it.substringAfterLast('.') }
     val badgeContainer by animateColorAsState(
         targetValue = if (granted) palette.successContainer else colors.primaryContainer,
@@ -313,7 +321,7 @@ private fun PermissionStepCard(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = type.permissionHint(),
+                    text = type.permissionHint(sdkInt),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )
@@ -323,12 +331,26 @@ private fun PermissionStepCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.mutedText,
                 )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = type.restoreHint(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (type.restorable) palette.mutedText else palette.warningContent,
+                )
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = "系统权限：$permissionNames",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.mutedText,
                 )
+                if (restoreExtraNames.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "写回还需：$restoreExtraNames（${if (restoreGranted) "已授权" else "未授权"}）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (restoreGranted) palette.successContent else palette.warningContent,
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
                 if (granted) {
                     Row(verticalAlignment = Alignment.CenterVertically) {

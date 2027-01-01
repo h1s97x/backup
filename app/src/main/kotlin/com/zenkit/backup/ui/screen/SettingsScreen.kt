@@ -162,6 +162,13 @@ fun SettingsScreen(
                     onCheckedChange = { onDefaultExportChange(DataType.CALENDAR, it) },
                 )
                 HorizontalDivider(color = palette.divider, thickness = 1.dp)
+                ToggleRow(
+                    title = "默认备份照片 / 视频",
+                    subtitle = "新建备份时默认勾选相册原文件（体积大、耗时长，默认关闭；需照片 / 视频读取权限）",
+                    checked = settings.defaultMedia,
+                    onCheckedChange = { onDefaultExportChange(DataType.MEDIA, it) },
+                )
+                HorizontalDivider(color = palette.divider, thickness = 1.dp)
                 Text(
                     text = "修改后会同步到备份页的当前勾选状态；权限仍需在权限引导中单独授权。",
                     style = MaterialTheme.typography.bodySmall,
@@ -223,7 +230,7 @@ fun SettingsScreen(
                     )
                     InfoRow(
                         label = "文件格式",
-                        value = ".zenkitbak（ZIP 容器，含 manifest.json 与 checksums.sha256）",
+                        value = ".zenkitbak（ZIP 容器，含 manifest.json 与 checksums.sha256；含照片 / 视频时另存 media.json 与 media/ 原文件）",
                     )
                     InfoRow(
                         label = "完整性校验",
@@ -231,7 +238,7 @@ fun SettingsScreen(
                     )
                     InfoRow(
                         label = "空间上限",
-                        value = "流式 ZIP 写入，不设 64 MB 整文件上限（单条目解压上限 1 GB）",
+                        value = "流式 ZIP 写入，不设整文件上限（文本条目解压上限 1 GB；单个照片 / 视频 4 GB，合计 64 GB、5 万个）",
                     )
                 }
             }
@@ -269,7 +276,7 @@ fun SettingsScreen(
                 Spacer(Modifier.height(12.dp))
                 HorizontalDivider(color = palette.divider, thickness = 1.dp)
                 Spacer(Modifier.height(4.dp))
-                InfoRow(label = "应用名称", value = "备份换机")
+                InfoRow(label = "应用名称", value = "本地备份")
                 InfoRow(label = "版本", value = "${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）")
                 InfoRow(label = "开源许可", value = "Apache License 2.0")
                 InfoRow(

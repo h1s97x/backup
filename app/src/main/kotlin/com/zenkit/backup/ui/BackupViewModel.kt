@@ -7,6 +7,7 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.zenkit.backup.domain.AdditionalRestoreResult
 import com.zenkit.backup.domain.BackupCrypto
 import com.zenkit.backup.domain.BackupFiles
 import com.zenkit.backup.domain.BackupGateway
@@ -50,6 +51,17 @@ class BackupViewModel(
 
     @Volatile
     private var cancelRollbackRequested = false
+
+    @Volatile
+    private var cancelAdditionalRequested = false
+
+    /**
+     * 已校验加密备份的解锁密码：只在内存中透传给写回通道，绝不写入 SavedStateHandle。
+     * 进程被回收后丢失，用户需重新输入密码校验（与「密码不持久化」的既有约定一致）。
+     */
+    @Volatile
+    private var importPassword: String? = null
+
     private val historyRequestId = AtomicLong(0)
     private val inspectRequestId = AtomicLong(0)
     private val planRequestId = AtomicLong(0)
@@ -71,6 +83,7 @@ class BackupViewModel(
             sms = savedState.get<Boolean>(KEY_SELECTION_SMS) ?: defaults.sms,
             callLogs = savedState.get<Boolean>(KEY_SELECTION_CALL_LOGS) ?: defaults.callLogs,
             calendar = savedState.get<Boolean>(KEY_SELECTION_CALENDAR) ?: defaults.calendar,
+            media = savedState.get<Boolean>(KEY_SELECTION_MEDIA) ?: defaults.media,
         )
         val strategy = savedState.get<String>(KEY_RESTORE_STRATEGY)
             ?.let { name -> RestoreStrategy.entries.firstOrNull { it.name == name } }
@@ -79,7 +92,9 @@ class BackupViewModel(
         return BackupUiState(
             settings = settings,
             selection = selection,
+            sdkInt = gateway.deviceSdkInt(),
             permissions = readPermissions(),
+            restorePermissions = readRestorePermissions(),
             restoreStrategy = strategy,
             restoreSummary = if (inspectedId.isNullOrBlank()) null else readPersistedSummary(),
         )
@@ -90,6 +105,7 @@ class BackupViewModel(
         savedState[KEY_SELECTION_SMS] = selection.sms
         savedState[KEY_SELECTION_CALL_LOGS] = selection.callLogs
         savedState[KEY_SELECTION_CALENDAR] = selection.calendar
+        savedState[KEY_SELECTION_MEDIA] = selection.media
     }
 
     private fun persistSummary(summary: RestoreSummary?) {
@@ -139,8 +155,17 @@ class BackupViewModel(
     private fun readPermissions(): Map<DataType, Boolean> =
         DataType.entries.associateWith { gateway.isPermissionGranted(it) }
 
+    private fun readRestorePermissions(): Map<DataType, Boolean> =
+        DataType.entries.associateWith { gateway.isRestorePermissionGranted(it) }
+
     fun refreshPermissions() {
-        _state.update { it.copy(permissions = readPermissions()) }
+        _state.update {
+            it.copy(
+                sdkInt = gateway.deviceSdkInt(),
+                permissions = readPermissions(),
+                restorePermissions = readRestorePermissions(),
+            )
+        }
     }
 
     fun onResume() {
@@ -188,6 +213,7 @@ class BackupViewModel(
                 DataType.SMS -> settings.copy(defaultSms = enabled)
                 DataType.CALL_LOGS -> settings.copy(defaultCallLogs = enabled)
                 DataType.CALENDAR -> settings.copy(defaultCalendar = enabled)
+                DataType.MEDIA -> settings.copy(defaultMedia = enabled)
             }
         }
         _state.update { it.copy(selection = updatedSelection) }
@@ -326,8 +352,8 @@ class BackupViewModel(
      */
     fun verifyHistoryBackup(entry: HistoryEntry): Boolean {
         val snapshot = _state.value
-        if (snapshot.restoring) {
-            postMessage(RESTORE_IN_PROGRESS_MESSAGE)
+        if (snapshot.restoreInProgress) {
+            postMessage(restoreBusyMessage(snapshot))
             return false
         }
         if (snapshot.inspecting || snapshot.verifyingBackupId != null) {
@@ -432,8 +458,8 @@ class BackupViewModel(
      */
     fun inspectBackup(id: String) {
         if (id.isBlank()) return
-        if (_state.value.restoring) {
-            postMessage(RESTORE_IN_PROGRESS_MESSAGE)
+        if (_state.value.restoreInProgress) {
+            postMessage(restoreBusyMessage(_state.value))
             return
         }
         beginInspect(id, preserveSummary = false)
@@ -446,8 +472,8 @@ class BackupViewModel(
             postMessage("请先选择要导入的备份文件")
             return false
         }
-        if (_state.value.restoring) {
-            postMessage(RESTORE_IN_PROGRESS_MESSAGE)
+        if (_state.value.restoreInProgress) {
+            postMessage(restoreBusyMessage(_state.value))
             return false
         }
         if (_state.value.inspecting) return false
@@ -461,8 +487,8 @@ class BackupViewModel(
      */
     fun submitImportPassword(password: String): Boolean {
         val snapshot = _state.value
-        if (snapshot.restoring) {
-            postMessage(RESTORE_IN_PROGRESS_MESSAGE)
+        if (snapshot.restoreInProgress) {
+            postMessage(restoreBusyMessage(snapshot))
             return false
         }
         if (snapshot.inspecting) return false
@@ -488,6 +514,9 @@ class BackupViewModel(
             savedState.remove<String>(KEY_RESTORE_STRATEGY)
             persistSummary(null)
         }
+        // 换备份或重新校验时，上一次的写回结果与密码都不再适用
+        importPassword = null
+        cancelAdditionalRequested = false
         _state.update {
             it.copy(
                 inspecting = true,
@@ -503,6 +532,9 @@ class BackupViewModel(
                 restorePlanLoading = false,
                 restoreTask = null,
                 rollbackSummary = null,
+                additionalRestore = null,
+                additionalProgress = null,
+                additionalCancelRequested = false,
             )
         }
         cancelRestoreRequested = false
@@ -516,6 +548,8 @@ class BackupViewModel(
             when (result) {
                 is InspectResult.Success -> {
                     savedState[KEY_INSPECTED_BACKUP_ID] = id
+                    // 校验通过的密码只留在内存，供后续写回照片 / 视频时解密使用
+                    importPassword = password
                     _state.update { state ->
                         state.copy(
                             inspecting = false,
@@ -572,15 +606,17 @@ class BackupViewModel(
         }
     }
 
-    /** 清除当前导入选择与结果；恢复联系人进行中时忽略，避免恢复协程把结果写回已清空的状态。 */
+    /** 清除当前导入选择与结果；恢复 / 写回进行中时忽略，避免协程把结果写回已清空的状态。 */
     fun clearImport() {
-        if (_state.value.restoring) {
-            postMessage(RESTORE_IN_PROGRESS_MESSAGE)
+        if (_state.value.restoreInProgress) {
+            postMessage(restoreBusyMessage(_state.value))
             return
         }
         inspectRequestId.incrementAndGet()
         planRequestId.incrementAndGet()
         cancelRestoreRequested = false
+        cancelAdditionalRequested = false
+        importPassword = null
         savedState.remove<String>(KEY_INSPECTED_BACKUP_ID)
         savedState.remove<String>(KEY_RESTORE_STRATEGY)
         persistSummary(null)
@@ -601,13 +637,17 @@ class BackupViewModel(
                 restoreTask = null,
                 restoreRetryable = 0,
                 rollbackSummary = null,
+                additionalRestoring = false,
+                additionalProgress = null,
+                additionalCancelRequested = false,
+                additionalRestore = null,
             )
         }
     }
 
-    /** 切换已存在联系人的处理方式：跳过或覆盖更新；恢复进行中不允许切换。 */
+    /** 切换已存在联系人的处理方式：跳过或覆盖更新；恢复 / 写回进行中不允许切换。 */
     fun setRestoreStrategy(strategy: RestoreStrategy) {
-        if (_state.value.restoring) return
+        if (_state.value.restoreInProgress) return
         savedState[KEY_RESTORE_STRATEGY] = strategy.name
         // 策略变化后旧预演不再有效，需要重新预演
         planRequestId.incrementAndGet()
@@ -627,7 +667,7 @@ class BackupViewModel(
             postMessage("请先选择并校验备份文件")
             return false
         }
-        if (snapshot.restoring || snapshot.restorePlanLoading) return false
+        if (snapshot.restoreInProgress || snapshot.restorePlanLoading) return false
         if (!gateway.isPermissionGranted(DataType.CONTACTS)) {
             refreshPermissions()
             postMessage("恢复联系人需要通讯录读写权限，请先在权限引导中完成授权")
@@ -672,7 +712,7 @@ class BackupViewModel(
     /** 只重试上次失败的条目（已完成部分不重复处理）；返回 false 表示未开始。 */
     fun retryFailedRestore(): Boolean {
         val snapshot = _state.value
-        if (snapshot.restoring) return false
+        if (snapshot.restoreInProgress) return false
         if (snapshot.retryableCount <= 0) {
             postMessage("没有需要重试的失败项")
             return false
@@ -703,7 +743,7 @@ class BackupViewModel(
             postMessage("请先选择并校验备份文件")
             return false
         }
-        if (snapshot.restoring) return false
+        if (snapshot.restoreInProgress) return false
         if (!gateway.isPermissionGranted(DataType.CONTACTS)) {
             refreshPermissions()
             postMessage("恢复联系人需要通讯录读写权限，请先在权限引导中完成授权")
@@ -783,7 +823,7 @@ class BackupViewModel(
     /** 回滚最近一次恢复：撤销本应用在本次恢复中写入的内容（删除新增联系人、还原被改写的行）。 */
     fun rollbackRestore(): Boolean {
         val snapshot = _state.value
-        if (snapshot.restoring || snapshot.rollingBack) return false
+        if (snapshot.restoreInProgress) return false
         if (!snapshot.rollbackAvailable) {
             postMessage("没有可回滚的恢复记录")
             return false
@@ -863,6 +903,93 @@ class BackupViewModel(
         _state.update { it.copy(restoreCancelRequested = true) }
     }
 
+    /**
+     * 写回联系人之外的可恢复数据（日历事件、照片 / 视频）：逐条写入、按内容判重跳过，有进度与取消。
+     * 本版本不提供这两类的预演 / 失败重试 / 回滚；中断后重新执行会自动跳过已写入的条目。
+     * 返回 false 表示未开始（无预览、无可写回内容、权限不足或正在恢复 / 写回 / 回滚）。
+     */
+    fun startAdditionalRestore(): Boolean {
+        val snapshot = _state.value
+        val preview = snapshot.importPreview
+        if (preview == null) {
+            postMessage("请先选择并校验备份文件")
+            return false
+        }
+        if (snapshot.restoreInProgress) return false
+        if (snapshot.additionalReady.isEmpty()) {
+            val blocked = snapshot.additionalBlocked
+            if (blocked.isNotEmpty()) {
+                refreshPermissions()
+                postMessage("写回「${blocked.joinToString("、") { typeLabel(it) }}」所需权限未齐，请先在权限引导中完成授权")
+            } else {
+                postMessage("备份中没有可写回的日历事件或照片 / 视频")
+            }
+            return false
+        }
+        val backupId = savedState.get<String>(KEY_INSPECTED_BACKUP_ID).orEmpty()
+        if (preview.payload.media.isNotEmpty() && backupId.isBlank()) {
+            postMessage("缺少备份文件位置，无法读取照片 / 视频内容")
+            return false
+        }
+        cancelAdditionalRequested = false
+        val total = snapshot.additionalTotal
+        _state.update {
+            it.copy(
+                additionalRestoring = true,
+                additionalRestore = null,
+                additionalProgress = RestoreProgress(0, total),
+                additionalCancelRequested = false,
+                importError = null,
+            )
+        }
+        workScope.launch {
+            val result = try {
+                gateway.restoreAdditional(
+                    payload = preview.payload,
+                    backupId = backupId,
+                    password = importPassword,
+                    onProgress = { done, count ->
+                        _state.update { it.copy(additionalProgress = RestoreProgress(done, count)) }
+                    },
+                    isCancelled = { cancelAdditionalRequested },
+                )
+            } catch (e: Exception) {
+                val message = "写回失败：${e.message ?: "未知错误"}"
+                val events = preview.payload.calendarEvents.size
+                val assets = preview.payload.media.size
+                AdditionalRestoreResult(
+                    calendar = if (events == 0) null else RestoreSummary(events, 0, events, listOf(message)),
+                    media = if (assets == 0) null else RestoreSummary(assets, 0, assets, listOf(message)),
+                )
+            }
+            cancelAdditionalRequested = false
+            _state.update {
+                it.copy(
+                    additionalRestoring = false,
+                    additionalProgress = null,
+                    additionalCancelRequested = false,
+                    additionalRestore = result,
+                )
+            }
+            postMessage(formatAdditionalMessage(result))
+        }
+        return true
+    }
+
+    /** 请求取消正在进行的日历 / 照片视频写回：当前条目处理完后停止，未处理的不计入失败。 */
+    fun cancelAdditionalRestore() {
+        if (!_state.value.additionalRestoring || cancelAdditionalRequested) return
+        cancelAdditionalRequested = true
+        _state.update { it.copy(additionalCancelRequested = true) }
+    }
+
+    /** 恢复 / 写回 / 回滚进行中时的提示文案，按正在进行的通道给出准确说明。 */
+    private fun restoreBusyMessage(snapshot: BackupUiState): String = when {
+        snapshot.additionalRestoring -> ADDITIONAL_RESTORE_IN_PROGRESS_MESSAGE
+        snapshot.rollingBack -> "正在回滚本次恢复，请稍候或先取消回滚"
+        else -> RESTORE_IN_PROGRESS_MESSAGE
+    }
+
     fun notifyMissingPermissions(types: List<DataType>) {
         if (types.isEmpty()) return
         val names = types.joinToString("、") { typeLabel(it) }
@@ -886,6 +1013,7 @@ class BackupViewModel(
         DataType.SMS -> "短信"
         DataType.CALL_LOGS -> "通话记录"
         DataType.CALENDAR -> "日历事件"
+        DataType.MEDIA -> "照片 / 视频"
     }
 
     internal fun formatRestoreMessage(summary: RestoreSummary): String {
@@ -902,6 +1030,27 @@ class BackupViewModel(
         return "恢复完成：" + parts.joinToString("，")
     }
 
+    /** 日历 / 照片视频写回结果文案：分别给出新增、跳过、失败与未处理条数。 */
+    internal fun formatAdditionalMessage(result: AdditionalRestoreResult): String {
+        val parts = mutableListOf<String>()
+        result.calendar?.let { parts.add("日历事件 ${formatCounts(it)}") }
+        result.media?.let { parts.add("照片 / 视频 ${formatCounts(it)}") }
+        if (parts.isEmpty()) return "没有可写回的日历事件或照片 / 视频"
+        val prefix = if (result.cancelled) "已取消写回：" else "写回完成："
+        return prefix + parts.joinToString("；")
+    }
+
+    private fun formatCounts(summary: RestoreSummary): String {
+        val parts = mutableListOf("新增 ${summary.succeeded} 条")
+        if (summary.skipped > 0) parts.add("跳过 ${summary.skipped} 条已存在")
+        if (summary.failed > 0) parts.add("失败 ${summary.failed} 条")
+        if (summary.cancelled) {
+            val remaining = (summary.total - summary.succeeded - summary.skipped - summary.failed).coerceAtLeast(0)
+            if (remaining > 0) parts.add("未处理 $remaining 条")
+        }
+        return parts.joinToString("，")
+    }
+
     internal fun formatRollbackMessage(summary: RollbackSummary): String = when {
         !summary.supported -> summary.message.ifBlank { "当前环境不支持回滚" }
         summary.total == 0 && summary.failed == 0 -> summary.message.ifBlank { "没有可回滚的恢复记录" }
@@ -913,10 +1062,12 @@ class BackupViewModel(
 
     companion object {
         private const val RESTORE_IN_PROGRESS_MESSAGE = "正在恢复联系人，请稍候或先取消恢复"
+        private const val ADDITIONAL_RESTORE_IN_PROGRESS_MESSAGE = "正在写回日历 / 照片视频，请稍候或先取消写回"
         private const val KEY_SELECTION_CONTACTS = "selection_contacts"
         private const val KEY_SELECTION_SMS = "selection_sms"
         private const val KEY_SELECTION_CALL_LOGS = "selection_call_logs"
         private const val KEY_SELECTION_CALENDAR = "selection_calendar"
+        private const val KEY_SELECTION_MEDIA = "selection_media"
         private const val KEY_RESTORE_STRATEGY = "restore_strategy"
         private const val KEY_INSPECTED_BACKUP_ID = "inspected_backup_id"
         private const val KEY_SUMMARY_PRESENT = "restore_summary_present"

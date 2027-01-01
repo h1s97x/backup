@@ -162,8 +162,9 @@ private fun BackupContent(
     }
 
     val launchPermissions: (List<DataType>) -> Unit = { types ->
+        // 一次把读取与写回所需权限都申请齐（照片 / 视频按系统版本区分）。
         val permissions = types
-            .flatMap { BackupPermissions.forType(it) }
+            .flatMap { BackupPermissions.forRestore(it, state.sdkInt) }
             .distinct()
             .toTypedArray()
         if (permissions.isNotEmpty()) {
@@ -294,6 +295,12 @@ private fun BackupContent(
                                         onRollback = { viewModel.rollbackRestore() },
                                         onCancelRollback = viewModel::cancelRollback,
                                         onReverify = { viewModel.reverifyBackup() },
+                                        onStartAdditionalRestore = {
+                                            if (!viewModel.startAdditionalRestore() && state.additionalBlocked.isNotEmpty()) {
+                                                showPermissions = true
+                                            }
+                                        },
+                                        onCancelAdditionalRestore = viewModel::cancelAdditionalRestore,
                                     )
 
                                     MainTab.HISTORY -> HistoryScreen(

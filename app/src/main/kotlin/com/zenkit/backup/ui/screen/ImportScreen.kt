@@ -40,6 +40,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.zenkit.backup.domain.AdditionalRestoreResult
 import com.zenkit.backup.domain.BackupCounts
 import com.zenkit.backup.domain.BackupFiles
 import com.zenkit.backup.domain.ContactRecord
@@ -53,6 +54,7 @@ import com.zenkit.backup.domain.RestoreStrategy
 import com.zenkit.backup.domain.RestoreSummary
 import com.zenkit.backup.domain.RollbackSummary
 import com.zenkit.backup.ui.BackupUiState
+import com.zenkit.backup.ui.additionalChannelLine
 import com.zenkit.backup.ui.components.AnimatedCount
 import com.zenkit.backup.ui.components.BackupCard
 import com.zenkit.backup.ui.components.BadgeChip
@@ -77,11 +79,14 @@ import com.zenkit.backup.ui.components.contentSwitchTransition
 import com.zenkit.backup.ui.components.staggeredAppear
 import com.zenkit.backup.ui.components.tappable
 import com.zenkit.backup.ui.label
+import com.zenkit.backup.ui.permissionHint
+import com.zenkit.backup.ui.restoreHint
+import com.zenkit.backup.ui.restoreScopeDescription
 import com.zenkit.backup.ui.theme.BackupDesign
 import com.zenkit.backup.ui.theme.BackupPillShape
 import com.zenkit.backup.ui.theme.BackupSmallShape
 
-/** 导入页：选择备份文件 → 校验并预览条目数量 → 预演 → 确认恢复 → 汇总 / 重试 / 回滚。 */
+/** 导入页：选择备份文件 → 校验并预览条目数量 → 预演 → 确认恢复 → 汇总 / 重试 / 回滚，另有日历 / 照片视频写回通道。 */
 @Composable
 fun ImportScreen(
     state: BackupUiState,
@@ -98,6 +103,8 @@ fun ImportScreen(
     onRollback: () -> Unit = {},
     onCancelRollback: () -> Unit = {},
     onReverify: () -> Unit = {},
+    onStartAdditionalRestore: () -> Unit = {},
+    onCancelAdditionalRestore: () -> Unit = {},
 ) {
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
@@ -124,7 +131,7 @@ fun ImportScreen(
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                text = "选择备份文件，校验通过后把联系人恢复到本机",
+                text = "选择备份文件，校验通过后把联系人、日历事件与照片 / 视频写回本机",
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.mutedText,
             )
@@ -163,14 +170,14 @@ fun ImportScreen(
             PrimaryButton(
                 text = "从文件选择",
                 onClick = onPickFile,
-                enabled = !state.inspecting && !state.restoring,
+                enabled = !state.inspecting && !state.restoreInProgress,
             )
             if (state.importPreview != null || state.importError != null) {
                 Spacer(Modifier.height(8.dp))
                 SecondaryButton(
                     text = "清除当前选择",
                     onClick = onClear,
-                    enabled = !state.inspecting && !state.restoring,
+                    enabled = !state.inspecting && !state.restoreInProgress,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -189,7 +196,7 @@ fun ImportScreen(
                         LocalBackupRow(
                             entry = entry,
                             onClick = { onPickLocal(entry.id) },
-                            enabled = !state.inspecting && !state.restoring,
+                            enabled = !state.inspecting && !state.restoreInProgress,
                         )
                         if (index != localBackups.lastIndex) {
                             Box(
@@ -257,7 +264,7 @@ fun ImportScreen(
             } else {
                 Column {
                     Spacer(Modifier.height(12.dp))
-                    PreviewCard(preview)
+                    PreviewCard(preview = preview, state = state)
                     Spacer(Modifier.height(12.dp))
                     val verification = state.importVerification
                     if (verification != null) {
@@ -267,7 +274,7 @@ fun ImportScreen(
                             SecondaryButton(
                                 text = "恢复前重新校验",
                                 onClick = onReverify,
-                                enabled = !state.inspecting && !state.restoring && !state.rollingBack,
+                                enabled = !state.inspecting && !state.restoreInProgress,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
@@ -307,12 +314,18 @@ fun ImportScreen(
                         onRollback = onRollback,
                         onCancelRollback = onCancelRollback,
                     )
+                    AdditionalRestoreCard(
+                        state = state,
+                        onStart = onStartAdditionalRestore,
+                        onCancel = onCancelAdditionalRestore,
+                        onOpenPermissions = onOpenPermissions,
+                    )
                 }
             }
         }
 
         val pendingRestore = state.pendingRestore
-        if (pendingRestore != null && state.importPreview == null && !state.restoring && !state.rollingBack) {
+        if (pendingRestore != null && state.importPreview == null && !state.restoreInProgress) {
             Spacer(Modifier.height(12.dp))
             PendingRestoreCard(
                 state = state,
@@ -483,7 +496,7 @@ private fun LocalBackupRow(
 }
 
 @Composable
-private fun PreviewCard(preview: ImportPreview) {
+private fun PreviewCard(preview: ImportPreview, state: BackupUiState) {
     val palette = BackupDesign.palette
     val colors = MaterialTheme.colorScheme
     BackupCard {
@@ -522,7 +535,7 @@ private fun PreviewCard(preview: ImportPreview) {
         Spacer(Modifier.height(12.dp))
         StatusCard(
             title = "本次恢复范围",
-            description = "仅恢复联系人。短信、通话记录与日历事件会保留在备份文件中，当前版本暂不写回系统。",
+            description = restoreScopeDescription(preview.counts, state.additionalBlocked),
             tone = StatusTone.INFO,
         )
     }
@@ -598,10 +611,7 @@ private fun contactDetailLine(contact: ContactRecord): String {
 
 @Composable
 private fun CountGrid(counts: BackupCounts) {
-    val rows = listOf(
-        listOf(DataType.CONTACTS, DataType.SMS),
-        listOf(DataType.CALL_LOGS, DataType.CALENDAR),
-    )
+    val rows = DataType.entries.chunked(2)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         rows.forEachIndexed { rowIndex, pair ->
             Row(
@@ -619,6 +629,10 @@ private fun CountGrid(counts: BackupCounts) {
                                 key = "countTile-${type.key}",
                             ),
                     )
+                }
+                // 奇数个类型时补一个等宽占位，保持两列网格对齐。
+                if (pair.size == 1) {
+                    Spacer(Modifier.weight(1f))
                 }
             }
         }
@@ -707,7 +721,7 @@ private fun RestoreActionCard(
                 SecondaryButton(
                     text = "去授权",
                     onClick = onOpenPermissions,
-                    enabled = !restoring,
+                    enabled = !state.restoreInProgress,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -784,7 +798,7 @@ private fun RestoreActionCard(
                             else -> "重新预演"
                         },
                         onClick = onPrepare,
-                        enabled = !state.restorePlanLoading && !state.rollingBack,
+                        enabled = !state.restorePlanLoading && !state.restoreInProgress,
                         loading = state.restorePlanLoading,
                     )
                     Spacer(Modifier.height(8.dp))
@@ -811,7 +825,7 @@ private fun RestoreActionCard(
                                         onConfirm()
                                     }
                                 },
-                                enabled = !state.rollingBack,
+                                enabled = !state.restoreInProgress,
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(
@@ -1022,7 +1036,7 @@ private fun RestoreFollowUpCard(
                 PrimaryButton(
                     text = "重试失败项（$retryable 条）",
                     onClick = onRetryFailed,
-                    enabled = !state.restoring && !state.rollingBack && !state.restorePlanLoading,
+                    enabled = !state.restoreInProgress && !state.restorePlanLoading,
                 )
             }
             if (rollbackAvailable) {
@@ -1036,7 +1050,7 @@ private fun RestoreFollowUpCard(
                 SecondaryButton(
                     text = "回滚本次恢复",
                     onClick = { showRollbackConfirm = true },
-                    enabled = !state.restoring && !state.rollingBack,
+                    enabled = !state.restoreInProgress,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -1127,6 +1141,177 @@ private fun RollbackResultBlock(summary: RollbackSummary) {
             )
         }
         summary.failures.forEach { failure ->
+            Text(
+                text = "· $failure",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.dangerContent,
+            )
+        }
+    }
+}
+
+/** 联系人之外的写回通道：日历事件与照片 / 视频，按去重跳过已存在项，可取消；本版本不支持回滚。 */
+@Composable
+private fun AdditionalRestoreCard(
+    state: BackupUiState,
+    onStart: () -> Unit,
+    onCancel: () -> Unit,
+    onOpenPermissions: () -> Unit,
+) {
+    val palette = BackupDesign.palette
+    val colors = MaterialTheme.colorScheme
+    val preview = state.importPreview ?: return
+    val ready = state.additionalReady
+    val blocked = state.additionalBlocked
+    val exportOnly = state.exportOnlyTypes
+    val result = state.additionalRestore
+    val busy = state.additionalRestoring
+    if (ready.isEmpty() && blocked.isEmpty() && exportOnly.isEmpty() && result == null && !busy) return
+    val progress = state.additionalProgress
+    Column {
+        Spacer(Modifier.height(12.dp))
+        BackupCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RestoreGlyph(modifier = Modifier.size(20.dp), tint = colors.primary)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "写回日历事件与照片 / 视频",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                if (busy) {
+                    BadgeChip("进行中", colors.primaryContainer, colors.onPrimaryContainer)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "与联系人恢复相互独立：日历按标题与起止时间判重，照片 / 视频按文件名、大小与所在目录判重，" +
+                    "已存在的自动跳过，不会覆盖或删除本机原有内容。",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.mutedText,
+            )
+            if (ready.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "可写回：" + ready.joinToString("、") { "${it.label()} ${preview.payload.count(it)} 条" },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                )
+            }
+            if (blocked.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = blocked.joinToString("、") { "${it.label()}：${it.permissionHint(state.sdkInt)}" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.warningContent,
+                )
+                Spacer(Modifier.height(8.dp))
+                SecondaryButton(
+                    text = "去授权写回权限",
+                    onClick = onOpenPermissions,
+                    enabled = !state.restoreInProgress,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (exportOnly.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                exportOnly.forEach { type ->
+                    Text(
+                        text = type.restoreHint(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.warningContent,
+                    )
+                }
+            }
+            if (busy) {
+                Spacer(Modifier.height(12.dp))
+                ShimmerBox(
+                    modifier = Modifier
+                        .fillMaxWidth(progress?.fraction?.takeIf { it > 0.02f } ?: 1f)
+                        .height(6.dp),
+                    shape = BackupPillShape,
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = progress?.let { "正在写回：${it.done.coerceAtMost(it.total)} / ${it.total}" }
+                            ?: "正在写回…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.mutedText,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    SecondaryButton(
+                        text = if (state.additionalCancelRequested) "正在取消…" else "取消写回",
+                        onClick = onCancel,
+                        enabled = !state.additionalCancelRequested,
+                    )
+                }
+            } else if (state.additionalTotal > 0) {
+                Spacer(Modifier.height(12.dp))
+                PrimaryButton(
+                    text = "写回日历 / 照片视频（${state.additionalTotal} 条）",
+                    onClick = onStart,
+                    enabled = !state.restoreInProgress,
+                )
+            }
+            if (result != null && result.hasAny) {
+                Spacer(Modifier.height(12.dp))
+                AdditionalResultBlock(result = result)
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "本通道暂不支持回滚与失败项单独重试；中断后重新写回会跳过已写入的条目。" +
+                    "日历只写回标题、起止时间、地点、备注与重复规则，提醒、参与者和组织者不写回。",
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.mutedText,
+            )
+        }
+    }
+}
+
+/** 日历 / 照片视频写回结果：逐通道汇总与失败明细。 */
+@Composable
+private fun AdditionalResultBlock(result: AdditionalRestoreResult) {
+    val palette = BackupDesign.palette
+    val colors = MaterialTheme.colorScheme
+    val channels = listOfNotNull(
+        result.calendar?.let { DataType.CALENDAR.label() to it },
+        result.media?.let { DataType.MEDIA.label() to it },
+    )
+    val failures = channels.flatMap { it.second.failures }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(BackupSmallShape)
+            .background(if (result.failed > 0) palette.warningContainer else palette.fieldBackground)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = when {
+                result.cancelled -> "已取消写回"
+                result.failed > 0 -> "写回部分完成"
+                else -> "写回完成"
+            },
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = if (result.failed > 0) palette.warningContent else palette.mutedText,
+        )
+        channels.forEach { (label, summary) ->
+            Text(
+                text = additionalChannelLine(label, summary),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurface,
+            )
+        }
+        failures.forEach { failure ->
             Text(
                 text = "· $failure",
                 style = MaterialTheme.typography.bodySmall,
@@ -1306,7 +1491,7 @@ private fun RestoreSummaryCard(
                     if (summary.skipped > 0) append("，跳过 ${summary.skipped} 条已存在")
                     append("，失败 ${summary.failed} 条。可检查存储空间后重试。")
                 }
-                allSkipped -> "共 ${summary.total} 条联系人本机均已存在，已全部跳过，未新增重复联系人。短信、通话记录与日历事件本次未写回。"
+                allSkipped -> "共 ${summary.total} 条联系人本机均已存在，已全部跳过，未新增重复联系人。日历事件与照片 / 视频可在下方单独写回。"
                 else -> buildString {
                     append("共 ${summary.total} 条联系人：新增 ${summary.succeeded} 条")
                     if (hasUpdated) append("，更新 ${summary.updated} 条")
@@ -1315,7 +1500,7 @@ private fun RestoreSummaryCard(
                         if (hasUpdated) "。已存在的联系人已按备份覆盖更新。"
                         else "。已存在的联系人保持原样，不会被覆盖。",
                     )
-                    append("短信、通话记录与日历事件本次未写回。")
+                    append("日历事件与照片 / 视频可在下方单独写回；短信与通话记录仅导出。")
                 }
             },
             style = MaterialTheme.typography.bodySmall,

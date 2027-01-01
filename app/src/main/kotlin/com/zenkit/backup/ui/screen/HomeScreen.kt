@@ -75,6 +75,7 @@ import com.zenkit.backup.ui.components.CallGlyph
 import com.zenkit.backup.ui.components.CheckCircleGlyph
 import com.zenkit.backup.ui.components.ChevronRightGlyph
 import com.zenkit.backup.ui.components.ContactsGlyph
+import com.zenkit.backup.ui.components.MediaGlyph
 import com.zenkit.backup.ui.components.PrimaryButton
 import com.zenkit.backup.ui.components.SecondaryButton
 import com.zenkit.backup.ui.components.SectionLabel
@@ -104,6 +105,7 @@ fun DataTypeIcon(type: DataType, size: Dp, tint: Color) {
         DataType.SMS -> SmsGlyph(modifier = Modifier.size(size), tint = tint)
         DataType.CALL_LOGS -> CallGlyph(modifier = Modifier.size(size), tint = tint)
         DataType.CALENDAR -> CalendarGlyph(modifier = Modifier.size(size), tint = tint)
+        DataType.MEDIA -> MediaGlyph(modifier = Modifier.size(size), tint = tint)
     }
 }
 
@@ -155,7 +157,7 @@ fun HomeScreen(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "备份换机",
+                    text = "本地备份",
                     fontSize = 32.sp,
                     lineHeight = 38.sp,
                     fontWeight = FontWeight.Bold,
@@ -164,7 +166,7 @@ fun HomeScreen(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "把本机数据打包成可校验的迁移文件",
+                    text = "把本机数据打包成可校验的本地备份文件",
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.mutedText,
                 )
@@ -477,7 +479,7 @@ private fun HeroBanner(modifier: Modifier = Modifier) {
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "联系人 · 短信 · 通话记录 · 日历事件\n打包为带清单与 SHA-256 校验的 .zenkitbak",
+                text = "联系人 · 短信 · 通话记录 · 日历事件 · 照片 / 视频\n打包为带清单与 SHA-256 校验的 .zenkitbak",
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.onHeroMuted,
             )
@@ -912,4 +914,5 @@ fun countSummary(counts: BackupCounts): String = listOf(
     "短信 ${counts.sms}",
     "通话记录 ${counts.callLogs}",
     "日历事件 ${counts.calendarEvents}",
+    "照片 / 视频 ${counts.media}",
 ).joinToString(" · ")

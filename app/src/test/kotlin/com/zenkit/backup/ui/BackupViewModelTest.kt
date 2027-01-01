@@ -171,7 +171,7 @@ class BackupViewModelTest {
         assertEquals(true, state.permissions[DataType.CONTACTS])
         assertEquals(false, state.permissions[DataType.SMS])
         assertEquals(1, state.grantedCount)
-        assertEquals(4, state.totalPermissions)
+        assertEquals(5, state.totalPermissions)
         assertEquals(listOf(DataType.CALL_LOGS, DataType.CALENDAR), state.missingSelected)
         assertEquals(1, state.history.size)
         assertFalse(state.historyLoading)
